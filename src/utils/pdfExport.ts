@@ -1,47 +1,84 @@
 import { jsPDF } from 'jspdf';
-import { 
-  StaffMember, 
-  StaffCategory, 
-  STAFF_CATEGORIES, 
-  CATEGORY_HIERARCHY_ORDER, 
-  CATEGORY_TITLE_BN 
+import {
+  StaffMember,
+  StaffCategory,
+  STAFF_CATEGORIES,
+  CATEGORY_HIERARCHY_ORDER
 } from '../types';
 
-/**
- * Ensures Google Fonts (Hind Siliguri) are fully loaded before rendering on canvas.
- */
-async function ensureBengaliFontLoaded(): Promise<void> {
+async function ensureFontsLoaded(): Promise<void> {
   if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
     try {
       await document.fonts.ready;
-      await document.fonts.load('bold 24px "Hind Siliguri"');
-      await document.fonts.load('600 20px "Hind Siliguri"');
-      await document.fonts.load('normal 18px "Hind Siliguri"');
+      await Promise.all([
+        document.fonts.load('800 28px "Plus Jakarta Sans"'),
+        document.fonts.load('700 22px "Hind Siliguri"'),
+        document.fonts.load('600 18px "Hind Siliguri"'),
+        document.fonts.load('700 20px "JetBrains Mono"'),
+      ]);
     } catch {
       // Smooth fallback
     }
   }
 }
 
-/**
- * Converts English number to Bengali digits with 2-digit padding (e.g. 1 -> ০১, 12 -> ১২)
- */
+function loadImageSafe(src?: string): Promise<HTMLImageElement | null> {
+  if (!src) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    const timer = setTimeout(() => resolve(null), 4000);
+    img.onload = () => {
+      clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = src;
+  });
+}
+
 export function toBanglaSerial(num: number): string {
   const bnDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
   const padded = String(num).padStart(2, '0');
   return padded.replace(/\d/g, (d) => bnDigits[parseInt(d, 10)]);
 }
 
-/**
- * Sorts staff members strictly by hierarchy:
- * 1. Senior Team Leader (STL) - at the very top
- * 2. Team Leader (TL)
- * 3. Senior Counselor (SC)
- * 4. Counselor (CO)
- * 5. Teacher (TR)
- * 6. Team Trainer (TT)
- * Sub-sorted by manual order or name.
- */
+const FORMAL_CATEGORY_LABELS: Record<StaffCategory, { title: string; rowLabel: string; short: string }> = {
+  'Senior Team Leader': {
+    title: 'সিনিয়র টিম লিডার (Senior Team Leader)',
+    rowLabel: 'সিনিয়র টিম লিডার (STL)',
+    short: 'STL',
+  },
+  'Team Leader': {
+    title: 'টিম লিডার (Team Leader)',
+    rowLabel: 'টিম লিডার (TL)',
+    short: 'TL',
+  },
+  'Senior Counselor': {
+    title: 'সিনিয়র কাউন্সেলর (Senior Counselor)',
+    rowLabel: 'সিনিয়র কাউন্সেলর (SC)',
+    short: 'SC',
+  },
+  'Counselor': {
+    title: 'কাউন্সেলর (Counselor)',
+    rowLabel: 'কাউন্সেলর (Counselor)',
+    short: 'CO',
+  },
+  'Teacher': {
+    title: 'শিক্ষক (Teacher)',
+    rowLabel: 'শিক্ষক (Teacher)',
+    short: 'TR',
+  },
+  'Team Trainer': {
+    title: 'টিম ট্রেইনার (Team Trainer)',
+    rowLabel: 'টিম ট্রেইনার (TT)',
+    short: 'TT',
+  },
+};
+
 export function sortStaffByHierarchy(staffList: StaffMember[]): StaffMember[] {
   return [...staffList].sort((a, b) => {
     const rankA = CATEGORY_HIERARCHY_ORDER[a.category] ?? 99;
@@ -56,9 +93,6 @@ export function sortStaffByHierarchy(staffList: StaffMember[]): StaffMember[] {
   });
 }
 
-/**
- * Helper to draw a rounded rectangle on Canvas 2D context.
- */
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -85,9 +119,6 @@ function drawRoundedRect(
   if (stroke) ctx.stroke();
 }
 
-/**
- * Truncates text with ellipsis if it exceeds the maximum allowed width in pixels.
- */
 function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
   if (ctx.measureText(text).width <= maxWidth) {
     return text;
@@ -99,13 +130,11 @@ function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number):
   return truncated + '...';
 }
 
-// Visual element representations for smart pagination
 export interface CategoryHeaderItem {
   type: 'category_header';
   category: StaffCategory;
   titleBn: string;
   shortCode: string;
-  symbol: string;
   sectionSerial: string;
   memberCount: number;
   height: number;
@@ -122,10 +151,6 @@ export interface StaffRowItem {
 
 export type PageRenderItem = CategoryHeaderItem | StaffRowItem;
 
-/**
- * Builds the ordered sequence of section headers and staff rows,
- * and splits them cleanly into smartphone screen pages.
- */
 export function buildPaginatedItems(staffList: StaffMember[]): PageRenderItem[][] {
   const sorted = sortStaffByHierarchy(staffList);
   const items: PageRenderItem[] = [];
@@ -137,22 +162,19 @@ export function buildPaginatedItems(staffList: StaffMember[]): PageRenderItem[][
     const matching = sorted.filter((s) => s.category === cat);
     if (matching.length === 0) continue;
 
-    const info = CATEGORY_TITLE_BN[cat] || { bn: cat, short: cat, symbol: '👤' };
+    const info = FORMAL_CATEGORY_LABELS[cat] || { title: cat, rowLabel: cat, short: cat };
     const sectionSerial = toBanglaSerial(sectionIndex++);
 
-    // Add Section Header
     items.push({
       type: 'category_header',
       category: cat,
-      titleBn: info.bn,
+      titleBn: info.title,
       shortCode: info.short,
-      symbol: info.symbol,
       sectionSerial,
       memberCount: matching.length,
-      height: 52, // Header height
+      height: 50,
     });
 
-    // Add Staff Rows under this section
     matching.forEach((staff, rIdx) => {
       items.push({
         type: 'staff_row',
@@ -160,13 +182,12 @@ export function buildPaginatedItems(staffList: StaffMember[]): PageRenderItem[][
         globalSerial: toBanglaSerial(globalCounter++),
         categoryShort: info.short,
         isEven: rIdx % 2 === 0,
-        height: 56, // Row height
+        height: 58,
       });
     });
   }
 
-  // Paginate items to fit within available screen space (1340px)
-  const maxContentHeight = 1340;
+  const maxContentHeight = 1350;
   const pages: PageRenderItem[][] = [];
   let currentPage: PageRenderItem[] = [];
   let currentHeight = 0;
@@ -174,16 +195,14 @@ export function buildPaginatedItems(staffList: StaffMember[]): PageRenderItem[][
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
 
-    // If item is a category header, check that header + at least 1 staff row can fit
     if (item.type === 'category_header') {
-      const nextStaffHeight = i + 1 < items.length ? items[i + 1].height : 56;
+      const nextStaffHeight = i + 1 < items.length ? items[i + 1].height : 58;
       if (currentHeight + item.height + nextStaffHeight > maxContentHeight && currentPage.length > 0) {
         pages.push(currentPage);
         currentPage = [];
         currentHeight = 0;
       }
     } else {
-      // Staff row: if it doesn't fit, start a new page
       if (currentHeight + item.height > maxContentHeight && currentPage.length > 0) {
         pages.push(currentPage);
         currentPage = [];
@@ -202,72 +221,108 @@ export function buildPaginatedItems(staffList: StaffMember[]): PageRenderItem[][
   return pages.length > 0 ? pages : [[]];
 }
 
-/**
- * Category styling themes for section headers
- */
-const CATEGORY_STYLES: Record<StaffCategory, {
-  gradStart: string;
-  gradEnd: string;
-  accent: string;
-  badgeBg: string;
-  badgeText: string;
-}> = {
-  'Senior Team Leader': {
-    gradStart: '#1e1b4b',
-    gradEnd: '#312e81',
-    accent: '#818cf8',
-    badgeBg: '#e0e7ff',
-    badgeText: '#312e81',
-  },
-  'Team Leader': {
-    gradStart: '#064e3b',
-    gradEnd: '#065f46',
-    accent: '#34d399',
-    badgeBg: '#d1fae5',
-    badgeText: '#065f46',
-  },
-  'Senior Counselor': {
-    gradStart: '#581c87',
-    gradEnd: '#6b21a8',
-    accent: '#c084fc',
-    badgeBg: '#f3e8ff',
-    badgeText: '#6b21a8',
-  },
-  'Counselor': {
-    gradStart: '#0c4a6e',
-    gradEnd: '#075985',
-    accent: '#38bdf8',
-    badgeBg: '#e0f2fe',
-    badgeText: '#0369a1',
-  },
-  'Teacher': {
-    gradStart: '#7c2d12',
-    gradEnd: '#9a3412',
-    accent: '#fb923c',
-    badgeBg: '#ffedd5',
-    badgeText: '#9a3412',
-  },
-  'Team Trainer': {
-    gradStart: '#831843',
-    gradEnd: '#9d174d',
-    accent: '#f472b6',
-    badgeBg: '#fce7f3',
-    badgeText: '#9d174d',
-  },
-};
+function drawOfficialSeal(ctx: CanvasRenderingContext2D, centerX: number, centerY: number) {
+  ctx.save();
+  ctx.translate(centerX, centerY);
+
+  ctx.strokeStyle = '#1e3a8a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, 36, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(30, 58, 138, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, 30, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = '#eff6ff';
+  ctx.fillRect(-34, -10, 68, 20);
+  ctx.strokeStyle = '#1e3a8a';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-34, -10, 68, 20);
+
+  ctx.fillStyle = '#1e3a8a';
+  ctx.textAlign = 'center';
+  ctx.font = '700 8px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('UNITY EARNING', 0, -16);
+
+  ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('APPROVED', 0, 4);
+
+  ctx.font = '700 7px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('VERIFIED SEAL', 0, 22);
+
+  ctx.restore();
+}
 
 /**
- * Generates an HD smartphone screen canvas (1080 x 1920) for a specific page.
- * Bengali names and text are natively shaped and rendered with high-DPI clarity.
- * Categorized by sections (STL at the top, then TL, etc.) in strict serial order.
+ * Draws an authentic flowing handwritten ink signature (non-font Bezier strokes)
+ * for Admin Jihadul Islam.
  */
+function drawHandwrittenSignature(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  topY: number,
+  scale = 1.1
+) {
+  ctx.save();
+  // Original viewBox is 210 x 58 -> center at 105
+  ctx.translate(centerX - 105 * scale, topY);
+  ctx.scale(scale, scale);
+
+  ctx.strokeStyle = '#1e3a8a';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Stroke 1: Sweeping capital loop + continuous flowing pen strokes
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(24, 19);
+  ctx.bezierCurveTo(37, 7, 54, 6, 48, 21);
+  ctx.bezierCurveTo(42, 36, 28, 52, 18, 47);
+  ctx.bezierCurveTo(11, 44, 21, 31, 43, 27);
+  ctx.bezierCurveTo(57, 24, 61, 17, 63, 27);
+  ctx.bezierCurveTo(65, 34, 69, 20, 74, 26);
+  ctx.bezierCurveTo(78, 31, 83, 22, 87, 27);
+  ctx.bezierCurveTo(91, 31, 96, 10, 100, 18);
+  ctx.bezierCurveTo(102, 25, 97, 34, 105, 27);
+  ctx.bezierCurveTo(111, 22, 115, 29, 122, 25);
+  ctx.bezierCurveTo(128, 21, 134, 13, 137, 22);
+  ctx.bezierCurveTo(139, 29, 133, 34, 142, 26);
+  ctx.bezierCurveTo(149, 20, 156, 28, 165, 24);
+  ctx.bezierCurveTo(174, 20, 181, 26, 194, 21);
+  ctx.stroke();
+
+  // Stroke 2: Small dot/accent flick
+  ctx.lineWidth = 2.1;
+  ctx.beginPath();
+  ctx.moveTo(62, 14);
+  ctx.bezierCurveTo(65, 11, 68, 11, 71, 13);
+  ctx.stroke();
+
+  // Stroke 3: Confident underline tail
+  ctx.lineWidth = 1.7;
+  ctx.beginPath();
+  ctx.moveTo(32, 45);
+  ctx.bezierCurveTo(74, 38, 132, 35, 186, 36);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 export async function generatePhoneFrameCanvas(
   staffList: StaffMember[],
   pageNumber: number,
   totalPages: number,
-  pageItems: PageRenderItem[]
+  pageItems: PageRenderItem[],
+  logoUrl?: string
 ): Promise<HTMLCanvasElement> {
-  await ensureBengaliFontLoaded();
+  const [, logoImg] = await Promise.all([
+    ensureFontsLoaded(),
+    loadImageSafe(logoUrl),
+  ]);
 
   const canvasWidth = 1080;
   const canvasHeight = 1920;
@@ -278,306 +333,348 @@ export async function generatePhoneFrameCanvas(
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Failed to obtain Canvas 2D context');
 
-  // Text antialiasing
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
-  // 1. Wallpaper Background (Soft neumorphic gradient)
-  const bgGrad = ctx.createLinearGradient(0, 0, canvasWidth, canvasHeight);
-  bgGrad.addColorStop(0, '#e2e8f0');
-  bgGrad.addColorStop(1, '#f1f5f9');
-  ctx.fillStyle = bgGrad;
+  // 1. Clean Crisp Official White Paper Surface (No black outer border)
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
-  // 2. Outer Smartphone Body Frame (Phone Chassis)
+  // Subtle formal hairline margin frame
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 1.5;
+  drawRoundedRect(ctx, 22, 22, canvasWidth - 44, canvasHeight - 44, 12, false, true);
+
+  // 2. Executive Letterhead Header
+  const contentX = 44;
+  const contentW = 992;
+  const headerY = 44;
+  const headerH = 200;
+
+  const headerGrad = ctx.createLinearGradient(contentX, headerY, contentX + contentW, headerY + headerH);
+  headerGrad.addColorStop(0, '#0b1220');
+  headerGrad.addColorStop(0.6, '#13203b');
+  headerGrad.addColorStop(1, '#1e3a8a');
+  ctx.fillStyle = headerGrad;
+  drawRoundedRect(ctx, contentX, headerY, contentW, headerH, 14, true, false);
+
+  // Gold Top Accent Bar
+  ctx.fillStyle = '#c8a24b';
+  ctx.fillRect(contentX, headerY, contentW, 4);
+
+  // Circular Logo (Uploaded custom logo OR UE circular crest)
+  const logoCenterX = contentX + 64;
+  const logoCenterY = headerY + 66;
+  const logoRadius = 36;
+
   ctx.save();
-  ctx.shadowColor = 'rgba(15, 23, 42, 0.25)';
-  ctx.shadowBlur = 35;
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 15;
-  ctx.fillStyle = '#0f172a'; // Deep slate bezel
-  drawRoundedRect(ctx, 24, 24, 1032, 1872, 46, true, false);
+  ctx.beginPath();
+  ctx.arc(logoCenterX, logoCenterY, logoRadius, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.fillStyle = logoImg ? '#ffffff' : 'rgba(255, 255, 255, 0.08)';
+  ctx.fill();
+  ctx.clip();
+
+  if (logoImg) {
+    // Cover-fit image inside circle
+    const size = logoRadius * 2;
+    const scale = Math.max(size / logoImg.width, size / logoImg.height);
+    const drawW = logoImg.width * scale;
+    const drawH = logoImg.height * scale;
+    ctx.drawImage(
+      logoImg,
+      logoCenterX - drawW / 2,
+      logoCenterY - drawH / 2,
+      drawW,
+      drawH
+    );
+  } else {
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 24px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('UE', logoCenterX, logoCenterY + 8);
+  }
   ctx.restore();
 
-  // Outer Metal Rim
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 3;
-  drawRoundedRect(ctx, 24, 24, 1032, 1872, 46, false, true);
+  // Circular Gold Ring around Logo
+  ctx.strokeStyle = '#c8a24b';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(logoCenterX, logoCenterY, logoRadius, 0, Math.PI * 2);
+  ctx.stroke();
 
-  // 3. Inner Screen Display (9:16 mobile viewport)
+  // Brand Title & English "E-Learning Platform" Subtitle
+  const titleX = logoCenterX + logoRadius + 24;
+  ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  drawRoundedRect(ctx, 36, 36, 1008, 1848, 38, true, false);
+  ctx.font = '800 28px "Plus Jakarta Sans", "Hind Siliguri", sans-serif';
+  ctx.fillText('UNITY EARNING', titleX, headerY + 52);
 
-  // 4. Header Card inside screen (Clean top without camera notch)
-  const headerX = 56;
-  const headerY = 64;
-  const headerW = 968;
-  const headerH = 204;
+  ctx.fillStyle = '#e5c476';
+  ctx.font = '700 14px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('E-LEARNING PLATFORM', titleX, headerY + 76);
 
-  const headerGrad = ctx.createLinearGradient(headerX, headerY, headerX + headerW, headerY + headerH);
-  headerGrad.addColorStop(0, '#0f172a');
-  headerGrad.addColorStop(0.55, '#1e1b4b');
-  headerGrad.addColorStop(1, '#312e81');
-  ctx.fillStyle = headerGrad;
-  drawRoundedRect(ctx, headerX, headerY, headerW, headerH, 22, true, false);
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '500 16px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('Official Staff Payment Directory · পদবীভিত্তিক তালিকা', titleX, headerY + 105);
 
-  // Header Accent Top Bar
-  ctx.fillStyle = '#6366f1';
-  ctx.fillRect(headerX + 18, headerY, headerW - 36, 4);
+  // Right Official Status Text inside Letterhead
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('AUTHORIZED RECORD', contentX + contentW - 28, headerY + 46);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 15px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('VERIFIED LEDGER', contentX + contentW - 28, headerY + 70);
 
-  // Header Title
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 30px "Hind Siliguri", "Inter", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('UNITY EARNING LEARNING PLATFORM', canvasWidth / 2, headerY + 48);
+  // Letterhead Divider
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(contentX + 28, headerY + 134);
+  ctx.lineTo(contentX + contentW - 28, headerY + 134);
+  ctx.stroke();
 
-  // Header Subtitle
-  ctx.fillStyle = '#c7d2fe';
-  ctx.font = 'bold 20px "Hind Siliguri", "Inter", sans-serif';
-  ctx.fillText('OFFICIAL PAYMENT DIRECTORY & SALARY RECORDS', canvasWidth / 2, headerY + 82);
-
-  // Bengali Sub-badge
-  ctx.fillStyle = '#a5b4fc';
-  ctx.font = '600 18px "Hind Siliguri", "Inter", sans-serif';
-  ctx.fillText('অফিসিয়াল পদবীভিত্তিক স্টাফ ও পেমেন্ট তালিকা (ভেরিফাইড রেকর্ড)', canvasWidth / 2, headerY + 114);
-
-  // Header Metadata Badges
+  // Unboxed Metadata Strip
   const now = new Date();
   const dateStr = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
   const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
 
-  const badgeY = headerY + 140;
-  const metaChips = [
+  const metaY = headerY + 168;
+  const metaItems = [
     `তারিখ: ${dateStr}`,
     `সময়: ${timeStr}`,
     `মোট স্টাফ: ${toBanglaSerial(staffList.length)} জন`,
     `পৃষ্ঠা: ${toBanglaSerial(pageNumber)} / ${toBanglaSerial(totalPages)}`
   ];
 
-  const chipW = 215;
-  const chipH = 36;
-  const totalChipsW = metaChips.length * chipW + (metaChips.length - 1) * 12;
-  let chipStartX = (canvasWidth - totalChipsW) / 2;
-
-  metaChips.forEach((chipText) => {
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.lineWidth = 1;
-    drawRoundedRect(ctx, chipStartX, badgeY, chipW, chipH, 10, true, true);
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 15px "Hind Siliguri", "Inter", sans-serif';
+  const colW = (contentW - 56) / metaItems.length;
+  metaItems.forEach((text, idx) => {
+    const centerX = contentX + 28 + colW * idx + colW / 2;
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '600 16px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(chipText, chipStartX + chipW / 2, badgeY + 23);
+    ctx.fillText(text, centerX, metaY);
 
-    chipStartX += chipW + 12;
+    if (idx < metaItems.length - 1) {
+      const divX = contentX + 28 + colW * (idx + 1);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+      ctx.beginPath();
+      ctx.moveTo(divX, metaY - 16);
+      ctx.lineTo(divX, metaY + 5);
+      ctx.stroke();
+    }
   });
 
-  // 6. Table Header (Column headers)
-  const tableHeaderY = 284;
-  const tableHeaderH = 46;
-  const colSlX = 72;
-  const colNameX = 145;
-  const colDesigX = 490;
-  const colMethodX = 715;
-  const colNumberX = 845;
+  // 3. Formal Table Column Header Bar
+  const tableHeaderY = 262;
+  const tableHeaderH = 44;
+  const colSlX = 60;
+  const colNameX = 136;
+  const colDesigX = 482;
+  const colMethodX = 724;
+  const colNumberX = 850;
 
-  ctx.fillStyle = '#e2e8f0';
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(contentX, tableHeaderY, contentW, tableHeaderH);
+
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 1.5;
-  drawRoundedRect(ctx, headerX, tableHeaderY, headerW, tableHeaderH, 10, true, true);
+  ctx.beginPath();
+  ctx.moveTo(contentX, tableHeaderY);
+  ctx.lineTo(contentX + contentW, tableHeaderY);
+  ctx.moveTo(contentX, tableHeaderY + tableHeaderH);
+  ctx.lineTo(contentX + contentW, tableHeaderY + tableHeaderH);
+  ctx.stroke();
 
   ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 17px "Hind Siliguri", "Inter", sans-serif';
+  ctx.font = '700 15px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText('# ক্রম', colSlX, tableHeaderY + 29);
-  ctx.fillText('স্টাফের নাম (STAFF NAME)', colNameX, tableHeaderY + 29);
-  ctx.fillText('পদবী (DESIGNATION)', colDesigX, tableHeaderY + 29);
-  ctx.fillText('মেথড', colMethodX + 15, tableHeaderY + 29);
-  ctx.fillText('পেমেন্ট নম্বর', colNumberX, tableHeaderY + 29);
+  ctx.fillText('ক্রম', colSlX, tableHeaderY + 28);
+  ctx.fillText('স্টাফের নাম', colNameX, tableHeaderY + 28);
+  ctx.fillText('পদবী (DESIGNATION)', colDesigX, tableHeaderY + 28);
+  ctx.fillText('মেথড', colMethodX + 16, tableHeaderY + 28);
+  ctx.fillText('পেমেন্ট নম্বর', colNumberX, tableHeaderY + 28);
 
-  // 7. Render Categorized Sections & Rows
-  let currentY = tableHeaderY + tableHeaderH + 8;
+  // 6. Render Categorized Sections & Staff Rows
+  let currentY = tableHeaderY + tableHeaderH + 10;
 
   pageItems.forEach((item) => {
     if (item.type === 'category_header') {
-      // Section Header Banner (STL, TL, Counselor, etc.)
-      const catStyle = CATEGORY_STYLES[item.category] || CATEGORY_STYLES['Senior Team Leader'];
-      const bannerH = 46;
+      const bannerH = 44;
+      const isTopTier = item.category === 'Senior Team Leader';
 
-      const grad = ctx.createLinearGradient(headerX, currentY, headerX + headerW, currentY);
-      grad.addColorStop(0, catStyle.gradStart);
-      grad.addColorStop(1, catStyle.gradEnd);
-      ctx.fillStyle = grad;
-      drawRoundedRect(ctx, headerX, currentY, headerW, bannerH, 10, true, false);
+      ctx.fillStyle = isTopTier ? '#0f172a' : '#1e293b';
+      drawRoundedRect(ctx, contentX, currentY, contentW, bannerH, 6, true, false);
 
-      // Left Accent Color Bar
-      ctx.fillStyle = catStyle.accent;
-      ctx.fillRect(headerX, currentY + 6, 5, bannerH - 12);
+      ctx.fillStyle = isTopTier ? '#c8a24b' : '#334155';
+      drawRoundedRect(ctx, contentX + 10, currentY + 8, 34, 28, 4, true, false);
 
-      // Section Number & Title (with emoji symbol)
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 20px "Hind Siliguri", "Inter", sans-serif';
-      ctx.textAlign = 'left';
-      const fullTitle = `${item.symbol}  ${item.sectionSerial}. ${item.titleBn}`;
-      ctx.fillText(fullTitle, headerX + 18, currentY + 30);
-
-      // Right Member Count Badge
-      const countText = `${toBanglaSerial(item.memberCount)} জন`;
-      ctx.font = 'bold 14px "Hind Siliguri", "Inter", sans-serif';
-      const badgeWidth = ctx.measureText(countText).width + 24;
-      const badgeHeight = 28;
-      const badgeX = headerX + headerW - badgeWidth - 14;
-      const badgeY = currentY + (bannerH - badgeHeight) / 2;
-
-      ctx.fillStyle = catStyle.badgeBg;
-      drawRoundedRect(ctx, badgeX, badgeY, badgeWidth, badgeHeight, 8, true, false);
-
-      ctx.fillStyle = catStyle.badgeText;
+      ctx.fillStyle = isTopTier ? '#0f172a' : '#f8fafc';
+      ctx.font = '700 15px "Hind Siliguri", "JetBrains Mono", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(countText, badgeX + badgeWidth / 2, badgeY + 19);
+      ctx.fillText(item.sectionSerial, contentX + 27, currentY + 27);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 18px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(item.titleBn, contentX + 56, currentY + 28);
+
+      const countText = `${toBanglaSerial(item.memberCount)} জন`;
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 15px "Hind Siliguri", sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(countText, contentX + contentW - 18, currentY + 27);
 
       currentY += bannerH + 6;
     } else {
-      // Staff Member Row
       const rowH = item.height;
       const staff = item.staff;
 
-      // Alternating Row Background
       ctx.fillStyle = item.isEven ? '#ffffff' : '#f8fafc';
-      ctx.fillRect(headerX, currentY, headerW, rowH);
+      ctx.fillRect(contentX, currentY, contentW, rowH);
 
-      // Row Bottom Divider
       ctx.strokeStyle = '#e2e8f0';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(headerX, currentY + rowH);
-      ctx.lineTo(headerX + headerW, currentY + rowH);
+      ctx.moveTo(contentX, currentY + rowH);
+      ctx.lineTo(contentX + contentW, currentY + rowH);
       ctx.stroke();
 
-      // 1. Continuous Serial Number (বাংলা ক্রমিক নম্বর: ০১, ০২, ০৩...)
-      ctx.fillStyle = '#475569';
-      ctx.font = 'bold 18px "Hind Siliguri", "Inter", monospace';
+      // Serial Number
+      ctx.fillStyle = '#64748b';
+      ctx.font = '700 17px "Hind Siliguri", "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
-      ctx.fillText(item.globalSerial, colSlX, currentY + 35);
+      ctx.fillText(item.globalSerial, colSlX, currentY + 36);
 
-      // 2. Staff Name (Bengali name rendered with 100% clarity)
+      // Staff Name
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 22px "Hind Siliguri", "Inter", sans-serif';
-      const fittedName = fitText(ctx, staff.name, 320);
-      ctx.fillText(fittedName, colNameX, currentY + 35);
+      ctx.font = '700 21px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
+      const fittedName = fitText(ctx, staff.name, 312);
+      ctx.fillText(fittedName, colNameX, currentY + 36);
 
-      // 3. Designation Badge / Text
-      let displayCat = staff.category as string;
-      if (displayCat === 'Senior Team Leader') displayCat = 'সিনিয়র টিম লিডার (STL)';
-      else if (displayCat === 'Team Leader') displayCat = 'টিম লিডার (TL)';
-      else if (displayCat === 'Senior Counselor') displayCat = 'সিনিয়র কাউন্সেলর (SC)';
-      else if (displayCat === 'Counselor') displayCat = 'কাউন্সেলর (Counselor)';
-      else if (displayCat === 'Teacher') displayCat = 'শিক্ষক (Teacher)';
-      else if (displayCat === 'Team Trainer') displayCat = 'টিম ট্রেইনার (TT)';
+      // Designation
+      const formalDesig = FORMAL_CATEGORY_LABELS[staff.category]?.rowLabel || staff.category;
+      ctx.fillStyle = '#475569';
+      ctx.font = '500 16px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
+      const fittedCat = fitText(ctx, formalDesig, 214);
+      ctx.fillText(fittedCat, colDesigX, currentY + 36);
 
-      ctx.fillStyle = '#334155';
-      ctx.font = '600 17px "Hind Siliguri", "Inter", sans-serif';
-      const fittedCat = fitText(ctx, displayCat, 210);
-      ctx.fillText(fittedCat, colDesigX, currentY + 35);
-
-      // 4. Payment Method Badge
+      // High-Grade Solid Brand Payment Method Badge
       const method = staff.method;
-      let badgeBg = '#f1f5f9';
-      let badgeBorder = '#cbd5e1';
-      let badgeTextColor = '#334155';
+      let mBg = '#1e293b';
+      let mText = '#ffffff';
 
       if (method === 'bKash') {
-        badgeBg = '#fdf2f8';
-        badgeBorder = '#f472b6';
-        badgeTextColor = '#db2777';
+        mBg = '#d81b60';
+        mText = '#ffffff';
       } else if (method === 'Nagad') {
-        badgeBg = '#fff7ed';
-        badgeBorder = '#fb923c';
-        badgeTextColor = '#ea580c';
+        mBg = '#ea580c';
+        mText = '#ffffff';
       } else if (method === 'Rocket') {
-        badgeBg = '#faf5ff';
-        badgeBorder = '#c084fc';
-        badgeTextColor = '#9333ea';
+        mBg = '#7c3aed';
+        mText = '#ffffff';
       } else if (method === 'Upay') {
-        badgeBg = '#fefce8';
-        badgeBorder = '#facc15';
-        badgeTextColor = '#ca8a04';
+        mBg = '#ca8a04';
+        mText = '#ffffff';
       }
 
-      const mBadgeW = 95;
-      const mBadgeH = 34;
-      const mBadgeX = colMethodX - 5;
-      const mBadgeY = currentY + (rowH - mBadgeH) / 2;
+      const mTagW = 92;
+      const mTagH = 30;
+      const mTagX = colMethodX;
+      const mTagY = currentY + (rowH - mTagH) / 2;
 
-      ctx.fillStyle = badgeBg;
-      ctx.strokeStyle = badgeBorder;
-      ctx.lineWidth = 1.2;
-      drawRoundedRect(ctx, mBadgeX, mBadgeY, mBadgeW, mBadgeH, 8, true, true);
+      ctx.fillStyle = mBg;
+      drawRoundedRect(ctx, mTagX, mTagY, mTagW, mTagH, 6, true, false);
 
-      ctx.fillStyle = badgeTextColor;
-      ctx.font = 'bold 16px "Inter", "Hind Siliguri", sans-serif';
+      ctx.fillStyle = mText;
+      ctx.font = '800 13px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(method, mBadgeX + mBadgeW / 2, mBadgeY + 22);
+      ctx.fillText(method.toUpperCase(), mTagX + mTagW / 2, mTagY + 20);
 
-      // 5. Payment Phone Number
+      // Payment Phone Number
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 20px "Inter", monospace';
+      ctx.font = '700 19px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
-      ctx.fillText(staff.number, colNumberX, currentY + 35);
+      ctx.fillText(staff.number, colNumberX, currentY + 36);
 
       currentY += rowH;
     }
   });
 
-  // 8. Footer Section inside Phone Screen
-  const footerY = 1715;
-  const footerH = 110;
+  // 5. Executive Official Footer & Admin Signature Block
+  const footerY = 1700;
+  const footerH = 170;
+
   ctx.fillStyle = '#f8fafc';
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 1.5;
-  drawRoundedRect(ctx, headerX, footerY, headerW, footerH, 16, true, true);
+  drawRoundedRect(ctx, contentX, footerY, contentW, footerH, 10, true, true);
 
-  // Footer Left Content
-  ctx.fillStyle = '#4f46e5';
-  ctx.font = 'bold 18px "Hind Siliguri", "Inter", sans-serif';
+  // Dark Navy Top Rule on Footer Card
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(contentX, footerY, contentW, 3);
+
+  // Left: Circular Seal & Verification Text
+  drawOfficialSeal(ctx, contentX + 66, footerY + 86);
+
+  const leftTextX = contentX + 124;
   ctx.textAlign = 'left';
-  ctx.fillText('✓ পদবীভিত্তিক অফিসিয়াল ডিরেক্টরি (OFFICIAL DIRECTORY)', headerX + 24, footerY + 42);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = '700 16px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('অফিসিয়াল অনুমোদিত পেমেন্ট ডিরেক্টরি', leftTextX, footerY + 58);
+
+  ctx.fillStyle = '#475569';
+  ctx.font = '500 14px "Hind Siliguri", "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('Unity Earning · E-Learning Platform', leftTextX, footerY + 86);
 
   ctx.fillStyle = '#64748b';
-  ctx.font = '500 15px "Hind Siliguri", "Inter", sans-serif';
-  ctx.fillText('এসটিএল ও টিম লিডার সিরিয়াল অনুযায়ী অনুমোদিত • Unity Earning Platform', headerX + 24, footerY + 74);
+  ctx.font = '600 12px "JetBrains Mono", monospace';
+  ctx.fillText(
+    `REF: UE-${now.getFullYear()}-${String(pageNumber).padStart(2, '0')} | RECORD VERIFIED`,
+    leftTextX,
+    footerY + 116
+  );
 
-  // Footer Right Content (Verification Stamp)
+  // Center Vertical Divider
+  const midDividerX = contentX + 594;
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(midDividerX, footerY + 24);
+  ctx.lineTo(midDividerX, footerY + footerH - 22);
+  ctx.stroke();
+
+  // Right: Admin Identification FIRST ("Jihadul Islam"), THEN Authentic Flowing Signature
+  const sigCenterX = contentX + 793;
+  ctx.textAlign = 'center';
+
+  ctx.fillStyle = '#64748b';
+  ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('APPROVED BY ADMIN', sigCenterX, footerY + 32);
+
   ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 17px "Hind Siliguri", "Inter", sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText('Approved by Admin: Jihadul Islam', headerX + headerW - 24, footerY + 42);
+  ctx.font = '800 18px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('Jihadul Islam', sigCenterX, footerY + 55);
 
-  ctx.fillStyle = '#059669';
-  ctx.font = 'bold 14px "Hind Siliguri", "Inter", sans-serif';
-  ctx.fillText('● Verified & Sealed by Admin (Jihadul Islam)', headerX + headerW - 24, footerY + 74);
+  // Flowing non-font handwritten pen signature right underneath
+  drawHandwrittenSignature(ctx, sigCenterX, footerY + 62, 1.08);
 
-  // 9. Smartphone Home Indicator Bar
-  const barW = 160;
-  const barH = 6;
-  const barX = (canvasWidth - barW) / 2;
-  const barY = 1856;
-  ctx.fillStyle = '#94a3b8';
-  drawRoundedRect(ctx, barX, barY, barW, barH, 3, true, false);
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(sigCenterX - 125, footerY + 130);
+  ctx.lineTo(sigCenterX + 125, footerY + 130);
+  ctx.stroke();
+
+  ctx.fillStyle = '#475569';
+  ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('Authorized Signature · Unity Earning', sigCenterX, footerY + 148);
 
   return canvas;
 }
 
-/**
- * Downloads high-definition phone frame PNG images with:
- * - STL at the very top (e.g. 2 members or whatever exists)
- * - Followed by Team Leader, Senior Counselor, Counselor, Teacher, Team Trainer
- * - Grouped into distinct, clearly visible sections
- * - Continuous serial numbering (০১, ০২, ০৩...)
- * - 100% visible, crystal-clear Bengali names
- */
-export async function exportStaffDirectoryImage(staffList: StaffMember[]) {
+export async function exportStaffDirectoryImage(staffList: StaffMember[], logoUrl?: string) {
   if (staffList.length === 0) return;
 
   const paginatedPages = buildPaginatedItems(staffList);
@@ -587,7 +684,7 @@ export async function exportStaffDirectoryImage(staffList: StaffMember[]) {
 
   for (let page = 1; page <= totalPages; page++) {
     const pageItems = paginatedPages[page - 1];
-    const canvas = await generatePhoneFrameCanvas(staffList, page, totalPages, pageItems);
+    const canvas = await generatePhoneFrameCanvas(staffList, page, totalPages, pageItems, logoUrl);
     const dataUrl = canvas.toDataURL('image/png', 1.0);
 
     const link = document.createElement('a');
@@ -597,27 +694,19 @@ export async function exportStaffDirectoryImage(staffList: StaffMember[]) {
     link.click();
     document.body.removeChild(link);
 
-    // Small delay between multiple downloads to avoid browser block
     if (page < totalPages) {
       await new Promise((res) => setTimeout(res, 350));
     }
   }
 }
 
-/**
- * Generates an official PDF with the exact phone frame pages where:
- * - STL is at the very top
- * - Distinct sections for each designation
- * - Bengali names and texts are 100% visible and serial numbered
- */
-export async function exportStaffDirectoryPdf(staffList: StaffMember[]) {
+export async function exportStaffDirectoryPdf(staffList: StaffMember[], logoUrl?: string) {
   if (staffList.length === 0) return;
 
   const paginatedPages = buildPaginatedItems(staffList);
   const totalPages = paginatedPages.length;
   const now = new Date();
 
-  // Mobile phone frame dimensions in mm (standard 9:16 portrait viewport: 108mm x 192mm)
   const pageWidth = 108;
   const pageHeight = 192;
 
@@ -633,12 +722,12 @@ export async function exportStaffDirectoryPdf(staffList: StaffMember[]) {
     }
 
     const pageItems = paginatedPages[page - 1];
-    const canvas = await generatePhoneFrameCanvas(staffList, page, totalPages, pageItems);
-    const imgData = canvas.toDataURL('image/jpeg', 0.95);
+    const canvas = await generatePhoneFrameCanvas(staffList, page, totalPages, pageItems, logoUrl);
+    const imgData = canvas.toDataURL('image/jpeg', 0.96);
 
     doc.addImage(imgData, 'JPEG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
   }
 
-  const fileName = `Unity_Payment_Directory_Serial_${now.getFullYear()}_${(now.getMonth() + 1).toString().padStart(2, '0')}.pdf`;
+  const fileName = `Unity_Payment_Directory_Official_${now.getFullYear()}_${(now.getMonth() + 1).toString().padStart(2, '0')}.pdf`;
   doc.save(fileName);
 }

@@ -1,71 +1,75 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
-import { 
-  collection, 
-  onSnapshot, 
-  query, 
-  orderBy, 
-  addDoc, 
-  updateDoc, 
-  deleteDoc, 
-  doc, 
+import {
+  collection,
+  onSnapshot,
+  query,
+  orderBy,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  doc,
   serverTimestamp,
   getDocFromServer,
   setDoc
 } from 'firebase/firestore';
-import { 
-  Search, 
-  Plus, 
-  LogOut, 
-  Copy, 
-  Check, 
-  User as UserIcon, 
-  Phone, 
-  Trash2, 
+import {
+  Search,
+  Plus,
+  LogOut,
+  Copy,
+  Check,
+  User as UserIcon,
+  Phone,
+  Trash2,
   Edit3,
   X,
-  ShieldCheck,
   Info,
   Lock,
   KeyRound,
   Eye,
   EyeOff,
-  Users,
   CheckCircle2,
   AlertCircle,
-  Camera,
   Upload,
-  Sparkles,
   Image as ImageIcon,
   FileDown,
-  Smartphone,
-  Loader2
+  Loader2,
+  ShieldCheck,
+  RotateCcw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
-import { 
-  StaffMember, 
-  StaffCategory, 
-  PaymentMethod, 
-  STAFF_CATEGORIES, 
-  PAYMENT_METHODS, 
-  AVATAR_PRESETS,
+import {
+  StaffMember,
+  StaffCategory,
+  PaymentMethod,
+  STAFF_CATEGORIES,
+  PAYMENT_METHODS,
   AVATAR_ITEMS,
   BOY_AVATARS,
   GIRL_AVATARS,
-  AvatarItem,
   getStaffCartoonAvatar,
-  isLikelyFemale,
-  CATEGORY_TITLE_BN
+  isLikelyFemale
 } from './types';
 import { cn } from './lib/utils';
 import { PinLockScreen } from './components/PinLockScreen';
 import { PortalPinModal } from './components/PortalPinModal';
+import { AdminSignature } from './components/AdminSignature';
 import { exportStaffDirectoryPdf, exportStaffDirectoryImage } from './utils/pdfExport';
 
-// Hardcoded Master Admin PIN as requested
+// Hardcoded Master Admin PIN
 const ADMIN_PIN = '212650';
 const ADMIN_STORAGE_KEY = 'unity_admin_pin_session';
 const PORTAL_STORAGE_KEY = 'unity_portal_session_unlocked';
+
+const FORMAL_CATEGORY_BN: Record<StaffCategory, { title: string; short: string }> = {
+  'Senior Team Leader': { title: 'সিনিয়র টিম লিডার (STL)', short: 'STL' },
+  'Team Leader': { title: 'টিম লিডার (TL)', short: 'TL' },
+  'Senior Counselor': { title: 'সিনিয়র কাউন্সেলর (SC)', short: 'SC' },
+  'Counselor': { title: 'কাউন্সেলর (Counselor)', short: 'CO' },
+  'Teacher': { title: 'শিক্ষক (Teacher)', short: 'TR' },
+  'Team Trainer': { title: 'টিম ট্রেইনার (TT)', short: 'TT' },
+};
 
 export default function App() {
   const [isAdmin, setIsAdmin] = useState<boolean>(() => {
@@ -75,7 +79,10 @@ export default function App() {
     return sessionStorage.getItem(PORTAL_STORAGE_KEY) === 'unlocked' || localStorage.getItem(ADMIN_STORAGE_KEY) === 'authenticated';
   });
   const [portalPin, setPortalPin] = useState<string>('1234');
+  const [portalLogoUrl, setPortalLogoUrl] = useState<string>('');
   const [isPortalPinModalOpen, setIsPortalPinModalOpen] = useState(false);
+  const [isLogoModalOpen, setIsLogoModalOpen] = useState(false);
+  const [savingLogo, setSavingLogo] = useState(false);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -84,13 +91,13 @@ export default function App() {
   const [noticeContent, setNoticeContent] = useState(
     'আপনাদের নাম্বার এবং মেথড ঠিক আছে কিনা সবাই চেক করে দেখে নেন, এই তথ্যের মোতাবেকি আপনাদের স্যালারি দেওয়া হবে। ভুল থাকলে দ্রুত এডমিনকে জানান।'
   );
-  
+
   // Modals
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isNoticeModalOpen, setIsNoticeModalOpen] = useState(false);
-  
+
   // Selection states
   const [staffToDelete, setStaffToDelete] = useState<StaffMember | null>(null);
   const [editingStaff, setEditingStaff] = useState<StaffMember | null>(null);
@@ -114,14 +121,14 @@ export default function App() {
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [formNotice, setFormNotice] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
 
-  // Toast trigger
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 2500);
   };
 
-  // Handle Image Upload & Compression
+  // Staff avatar upload
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -168,7 +175,76 @@ export default function App() {
     e.target.value = '';
   };
 
-  // Test connection
+  // Admin Portal Logo Upload (Compressed square logo saved in Firestore settings/branding)
+  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !isAdmin) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('লোগোর সাইজ ৫MB এর কম হতে হবে');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = async () => {
+        const size = 256;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        // Center-crop square fit
+        const scale = Math.max(size / img.width, size / img.height);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        ctx.drawImage(img, (size - drawW) / 2, (size - drawH) / 2, drawW, drawH);
+
+        // Prefer PNG for crisp logos, fallback to JPEG if larger than 180KB
+        let dataUrl = canvas.toDataURL('image/png');
+        if (dataUrl.length > 180000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        }
+
+        try {
+          setSavingLogo(true);
+          await setDoc(doc(db, 'settings', 'branding'), {
+            logoUrl: dataUrl,
+            updatedAt: serverTimestamp(),
+          });
+          setPortalLogoUrl(dataUrl);
+          showToast('অফিসিয়াল লোগো সফলভাবে আপলোড হয়েছে');
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, 'settings/branding');
+        } finally {
+          setSavingLogo(false);
+        }
+      };
+      img.src = event.target?.result as string;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleResetLogo = async () => {
+    if (!isAdmin) return;
+    try {
+      setSavingLogo(true);
+      await setDoc(doc(db, 'settings', 'branding'), {
+        logoUrl: '',
+        updatedAt: serverTimestamp(),
+      });
+      setPortalLogoUrl('');
+      showToast('ডিফল্ট লোগোতে ফিরিয়ে নেওয়া হয়েছে');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'settings/branding');
+    } finally {
+      setSavingLogo(false);
+    }
+  };
+
   useEffect(() => {
     const testConnection = async () => {
       try {
@@ -220,7 +296,16 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Handle Master Admin PIN Login
+  // Real-time Branding / Logo Listener
+  useEffect(() => {
+    const unsubscribe = onSnapshot(doc(db, 'settings', 'branding'), (snapshot) => {
+      if (snapshot.exists()) {
+        setPortalLogoUrl(snapshot.data()?.logoUrl || '');
+      }
+    });
+    return unsubscribe;
+  }, []);
+
   const handlePinSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (pinInput.trim() === ADMIN_PIN) {
@@ -265,9 +350,9 @@ export default function App() {
     }
     try {
       setIsExporting(true);
-      showToast('বাংলা নাম সহ মোবাইল ফ্রেমের PDF তৈরি হচ্ছে...');
-      await exportStaffDirectoryPdf(staff);
-      showToast('বাংলা নাম সহ মোবাইল ফ্রেম সাইজ PDF ডাউনলোড সম্পন্ন!');
+      showToast('অফিসিয়াল PDF ডকুমেন্ট তৈরি হচ্ছে...');
+      await exportStaffDirectoryPdf(staff, portalLogoUrl);
+      showToast('অফিসিয়াল PDF ডাউনলোড সম্পন্ন হয়েছে');
     } catch (err) {
       console.error('PDF error', err);
       showToast('PDF ডাউনলোডে সমস্যা হয়েছে');
@@ -283,9 +368,9 @@ export default function App() {
     }
     try {
       setIsExporting(true);
-      showToast('বাংলা নাম সহ মোবাইল ফ্রেমের HD ছবি তৈরি হচ্ছে...');
-      await exportStaffDirectoryImage(staff);
-      showToast('বাংলা নাম সহ অফিশিয়াল ছবি (HD Image) ডাউনলোড সম্পন্ন!');
+      showToast('অফিসিয়াল HD ছবি তৈরি হচ্ছে...');
+      await exportStaffDirectoryImage(staff, portalLogoUrl);
+      showToast('অফিসিয়াল HD ছবি ডাউনলোড সম্পন্ন হয়েছে');
     } catch (err) {
       console.error('Image export error', err);
       showToast('ছবি ডাউনলোডে সমস্যা হয়েছে');
@@ -422,7 +507,6 @@ export default function App() {
     return groups;
   }, [filteredStaff]);
 
-  // Counts per category
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { All: staff.length };
     STAFF_CATEGORIES.forEach(cat => {
@@ -431,65 +515,26 @@ export default function App() {
     return counts;
   }, [staff]);
 
-  const methodThemes: Record<PaymentMethod, {
-    cardBg: string;
-    cardBorder: string;
-    cardHoverBorder: string;
-    avatarBg: string;
-    badgeBg: string;
-    badgeBorder: string;
-    dotColor: string;
+  // High-grade authoritative brand badge styles for payment methods
+  const methodStyles: Record<PaymentMethod, {
+    badge: string;
     numberBox: string;
-    numberIcon: string;
-    copyBtn: string;
   }> = {
     bKash: {
-      cardBg: 'bg-white hover:bg-pink-50/30',
-      cardBorder: 'border-pink-200/80',
-      cardHoverBorder: 'hover:border-pink-400',
-      avatarBg: 'bg-gradient-to-br from-pink-500 to-rose-600 text-white shadow-pink-200',
-      badgeBg: 'bg-pink-50 text-pink-700',
-      badgeBorder: 'border-pink-200',
-      dotColor: 'bg-pink-500',
-      numberBox: 'bg-pink-50/80 hover:bg-pink-100/90 border-pink-200/90 text-pink-900',
-      numberIcon: 'text-pink-600',
-      copyBtn: 'bg-pink-50 hover:bg-pink-100 text-pink-700 border-pink-200',
+      badge: 'bg-[#d81b60] text-white shadow-2xs',
+      numberBox: 'bg-pink-50/40 border-pink-200/70 text-slate-900',
     },
     Nagad: {
-      cardBg: 'bg-white hover:bg-orange-50/30',
-      cardBorder: 'border-orange-200/80',
-      cardHoverBorder: 'hover:border-orange-400',
-      avatarBg: 'bg-gradient-to-br from-orange-500 to-amber-600 text-white shadow-orange-200',
-      badgeBg: 'bg-orange-50 text-orange-700',
-      badgeBorder: 'border-orange-200',
-      dotColor: 'bg-orange-500',
-      numberBox: 'bg-orange-50/80 hover:bg-orange-100/90 border-orange-200/90 text-orange-900',
-      numberIcon: 'text-orange-600',
-      copyBtn: 'bg-orange-50 hover:bg-orange-100 text-orange-800 border-orange-200',
+      badge: 'bg-[#ea580c] text-white shadow-2xs',
+      numberBox: 'bg-orange-50/40 border-orange-200/70 text-slate-900',
     },
     Rocket: {
-      cardBg: 'bg-white hover:bg-purple-50/30',
-      cardBorder: 'border-purple-200/80',
-      cardHoverBorder: 'hover:border-purple-400',
-      avatarBg: 'bg-gradient-to-br from-purple-600 to-indigo-700 text-white shadow-purple-200',
-      badgeBg: 'bg-purple-50 text-purple-700',
-      badgeBorder: 'border-purple-200',
-      dotColor: 'bg-purple-600',
-      numberBox: 'bg-purple-50/80 hover:bg-purple-100/90 border-purple-200/90 text-purple-900',
-      numberIcon: 'text-purple-600',
-      copyBtn: 'bg-purple-50 hover:bg-purple-100 text-purple-800 border-purple-200',
+      badge: 'bg-[#7c3aed] text-white shadow-2xs',
+      numberBox: 'bg-purple-50/40 border-purple-200/70 text-slate-900',
     },
     Upay: {
-      cardBg: 'bg-white hover:bg-amber-50/30',
-      cardBorder: 'border-amber-200/80',
-      cardHoverBorder: 'hover:border-amber-400',
-      avatarBg: 'bg-gradient-to-br from-amber-500 to-yellow-600 text-white shadow-amber-200',
-      badgeBg: 'bg-amber-50 text-amber-800',
-      badgeBorder: 'border-amber-200',
-      dotColor: 'bg-amber-500',
-      numberBox: 'bg-amber-50/80 hover:bg-amber-100/90 border-amber-200/90 text-amber-900',
-      numberIcon: 'text-amber-600',
-      copyBtn: 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200',
+      badge: 'bg-[#ca8a04] text-white shadow-2xs',
+      numberBox: 'bg-amber-50/40 border-amber-200/70 text-slate-900',
     },
   };
 
@@ -504,23 +549,20 @@ export default function App() {
 
   if (loading) {
     return (
-      <div className="min-h-screen neu-base flex flex-col items-center justify-center gap-3">
-        <motion.div 
-          animate={{ rotate: 360 }}
-          transition={{ duration: 0.9, repeat: Infinity, ease: 'linear' }}
-          className="w-10 h-10 border-3 border-slate-300 border-t-indigo-600 rounded-full"
-        />
-        <p className="text-xs font-semibold text-slate-500 tracking-wider">লোড হচ্ছে...</p>
+      <div className="min-h-screen bg-[#f4f6fa] flex flex-col items-center justify-center gap-3">
+        <Loader2 size={28} className="animate-spin text-[#0F172A]" />
+        <p className="text-xs font-semibold text-slate-600">তথ্য লোড হচ্ছে...</p>
       </div>
     );
   }
 
-  // 1. PIN Lock Screen Gate (Required before entering directory)
+  // 1. PIN Lock Screen Gate
   if (!portalUnlocked && !isAdmin) {
     return (
       <>
         <PinLockScreen
           correctPin={portalPin}
+          logoUrl={portalLogoUrl}
           onSuccess={handlePortalUnlockSuccess}
           onAdminLoginClick={() => {
             setPinInput('');
@@ -530,52 +572,51 @@ export default function App() {
           }}
         />
 
-        {/* Toast Notification */}
         <AnimatePresence>
           {toastMessage && (
-            <motion.div 
-              initial={{ opacity: 0, y: -20, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -20, scale: 0.95 }}
-              className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-xl flex items-center gap-2 border border-slate-700 backdrop-blur-md"
+            <motion.div
+              initial={{ opacity: 0, y: -12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 border border-slate-700"
             >
-              <CheckCircle2 size={15} className="text-emerald-400" />
-              <span>{toastMessage}</span>
+              <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+              <span className="whitespace-nowrap">{toastMessage}</span>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* Admin Login Modal (Directly accessible from PIN screen) */}
+        {/* Admin Login Modal from Lock Screen */}
         <AnimatePresence>
           {isPinModalOpen && (
             <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
-              <motion.div 
+              <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 onClick={() => setIsPinModalOpen(false)}
-                className="absolute inset-0 bg-slate-950/60 backdrop-blur-xs"
+                className="absolute inset-0 bg-slate-950/55 backdrop-blur-[2px]"
               />
-              <motion.div 
-                initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              <motion.div
+                initial={{ opacity: 0, scale: 0.97, y: 8 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                exit={{ opacity: 0, scale: 0.97, y: 8 }}
                 className={cn(
-                  "relative bg-white w-full max-w-xs rounded-3xl shadow-2xl p-5 border border-slate-200 transition-all",
+                  "relative bg-white w-full max-w-xs rounded-2xl shadow-xl p-6 border border-slate-200 transition-all",
                   pinError && "animate-shake border-red-400 ring-2 ring-red-100"
                 )}
               >
-                <div className="text-center space-y-2 mb-4">
-                  <div className="w-12 h-12 rounded-2xl neu-inset flex items-center justify-center mx-auto text-indigo-600">
-                    <Lock size={20} />
+                <div className="text-center space-y-2 mb-5">
+                  <div className="w-11 h-11 rounded-xl bg-[#0F172A] text-white flex items-center justify-center mx-auto">
+                    <Lock size={19} />
                   </div>
-                  <h3 className="font-extrabold text-sm text-slate-900">মাস্টার এডমিন লগইন</h3>
-                  <p className="text-[11px] text-slate-500 font-medium">
-                    এডমিন প্যানেলে প্রবেশের জন্য নির্ধারিত ৬ সংখ্যার পিন কোড দিন
+                  <h3 className="font-bold text-base text-slate-900">এডমিন লগইন</h3>
+                  <p className="text-xs text-slate-500 font-medium">
+                    পরিচালনা প্যানেলে প্রবেশের জন্য ৬ সংখ্যার পিন কোড দিন
                   </p>
                 </div>
 
-                <form onSubmit={handlePinSubmit} className="space-y-3">
+                <form onSubmit={handlePinSubmit} className="space-y-3.5">
                   <div className="relative">
                     <input
                       ref={pinInputRef}
@@ -588,21 +629,22 @@ export default function App() {
                         if (pinError) setPinError(false);
                       }}
                       placeholder="Admin PIN"
-                      className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-600 focus:bg-white rounded-xl px-3 py-2.5 text-center text-lg tracking-widest font-mono font-bold outline-none transition-all"
+                      className="w-full h-11 bg-slate-50 border border-slate-200 focus:border-[#0F172A] focus:bg-white rounded-xl px-3 pr-10 text-center text-base tracking-widest font-mono tabular-nums font-bold outline-none transition-colors"
                       autoFocus
                     />
                     <button
                       type="button"
                       onClick={() => setShowPinText(!showPinText)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label="পিন দেখুন"
                     >
                       {showPinText ? <EyeOff size={16} /> : <Eye size={16} />}
                     </button>
                   </div>
 
                   {pinError && (
-                    <div className="flex items-center justify-center gap-1 text-red-600 text-[11px] font-bold">
-                      <AlertCircle size={13} />
+                    <div className="flex items-center justify-center gap-1.5 text-red-600 text-xs font-semibold">
+                      <AlertCircle size={14} />
                       <span>ভুল পিন কোড! সঠিক পিন দিন।</span>
                     </div>
                   )}
@@ -611,14 +653,14 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setIsPinModalOpen(false)}
-                      className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold py-2.5 rounded-xl transition-colors cursor-pointer"
+                      className="flex-1 min-h-[42px] bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
                     >
                       বাতিল
                     </button>
                     <button
                       id="submit-pin-btn"
                       type="submit"
-                      className="flex-1 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs font-bold py-2.5 rounded-xl shadow-xs transition-all cursor-pointer"
+                      className="flex-1 min-h-[42px] bg-[#0F172A] hover:bg-[#1E3A8A] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
                     >
                       লগইন
                     </button>
@@ -633,107 +675,86 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen neu-base text-slate-900 selection:bg-indigo-100 font-sans pb-16">
-      
+    <div className="min-h-screen bg-[#f4f6fa] text-slate-900 selection:bg-slate-200 font-sans flex flex-col">
+
       {/* Toast Notification */}
       <AnimatePresence>
         {toastMessage && (
-          <motion.div 
-            initial={{ opacity: 0, y: -20, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -20, scale: 0.95 }}
-            className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-xl flex items-center gap-2 border border-slate-700 backdrop-blur-md"
+          <motion.div
+            initial={{ opacity: 0, y: -12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -12 }}
+            className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs font-medium px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 border border-slate-700"
           >
-            <CheckCircle2 size={15} className="text-emerald-400" />
-            <span>{toastMessage}</span>
+            <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+            <span className="whitespace-nowrap">{toastMessage}</span>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Top App Bar with Neumorphic Touch */}
-      <header className="bg-white/90 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-40 shadow-xs">
-        <div className="max-w-4xl mx-auto px-3 sm:px-4 h-15 flex items-center justify-between gap-2">
-          
-          {/* Logo & Brand */}
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl neu-flat flex items-center justify-center text-indigo-600 font-black text-sm border border-white/80 shrink-0">
-              U
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <h1 className="font-extrabold text-sm sm:text-base leading-none text-slate-900 tracking-tight">UNITY EARNING</h1>
-                <span className="bg-indigo-50 text-indigo-700 text-[9px] font-bold px-1.5 py-0.5 rounded-full border border-indigo-200">
-                  Payment Portal
-                </span>
-              </div>
-              <p className="text-[10px] text-slate-500 font-medium leading-none mt-0.5">অফিশিয়াল স্টাফ ও পেমেন্ট রেকর্ড</p>
+      {/* Formal Sticky Top Header */}
+      <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/90 sticky top-0 z-40">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          {/* Left: Circular Logo + UNITY EARNING + E-Learning Platform */}
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => { if (isAdmin) setIsLogoModalOpen(true); }}
+              className={cn(
+                "w-10 h-10 rounded-full overflow-hidden border border-slate-300 flex items-center justify-center shrink-0 transition-transform",
+                portalLogoUrl ? "bg-white" : "bg-[#0F172A] text-white",
+                isAdmin ? "cursor-pointer hover:ring-2 hover:ring-[#1E3A8A]/30" : "cursor-default"
+              )}
+              title={isAdmin ? 'লোগো পরিবর্তন করুন' : 'Unity Earning Logo'}
+            >
+              {portalLogoUrl ? (
+                <img
+                  src={portalLogoUrl}
+                  alt="Unity Earning Logo"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="font-extrabold text-xs tracking-wider">UE</span>
+              )}
+            </button>
+
+            <div className="min-w-0">
+              <span className="block font-extrabold text-sm sm:text-base text-slate-900 tracking-tight leading-none whitespace-nowrap">
+                UNITY EARNING
+              </span>
+              <span className="block text-[10px] sm:text-[11px] font-semibold text-slate-500 tracking-wide mt-1 leading-none whitespace-nowrap">
+                E-Learning Platform
+              </span>
             </div>
           </div>
 
           {/* Right Action Controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {isAdmin ? (
-              <div className="flex items-center gap-1.5">
-                {/* Admin-only Phone-Frame Official Image & PDF Download Buttons */}
-                <button
-                  id="download-image-header-btn"
-                  onClick={handleExportImage}
-                  disabled={isExporting}
-                  className="flex items-center gap-1 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white px-2.5 sm:px-3 py-1.5 rounded-xl font-bold text-xs shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                  title="বাংলা নাম সহ ফোন ফ্রেমের HD ছবি ডাউনলোড করুন (অ্যাডমিন)"
-                >
-                  {isExporting ? <Loader2 size={13} className="animate-spin" /> : <ImageIcon size={13} />}
-                  <span className="hidden sm:inline">ছবি</span>
-                  <span className="sm:hidden text-[11px]">ছবি</span>
-                </button>
-
-                <button
-                  id="download-pdf-header-btn"
-                  onClick={handleExportPdf}
-                  disabled={isExporting}
-                  className="flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white px-2.5 sm:px-3 py-1.5 rounded-xl font-bold text-xs shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                  title="বাংলা নাম সহ ফোন ফ্রেম সাইজের অফিশিয়াল PDF ডাউনলোড করুন (অ্যাডমিন)"
-                >
-                  {isExporting ? <Loader2 size={13} className="animate-spin" /> : <FileDown size={13} />}
-                  <span className="hidden sm:inline">PDF</span>
-                  <span className="sm:hidden text-[11px]">PDF</span>
-                </button>
-
-                {/* Admin Portal PIN Change Button */}
-                <button
-                  id="portal-pin-settings-btn"
-                  onClick={() => setIsPortalPinModalOpen(true)}
-                  className="flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 sm:px-2.5 py-1.5 rounded-xl font-bold text-xs transition-all cursor-pointer"
-                  title="৪ ডিজিটের পোর্টাল এক্সেস পিন পরিবর্তন করুন"
-                >
-                  <KeyRound size={13} className="text-indigo-600" />
-                  <span className="hidden md:inline">পোর্টাল পিন:</span>
-                  <span className="font-mono bg-white px-1.5 py-0.2 rounded-md text-[11px] font-black border border-indigo-200 text-indigo-900">
-                    {portalPin}
-                  </span>
-                </button>
-
+              <>
                 <button
                   id="add-staff-btn"
                   onClick={() => { resetForm(); setIsModalOpen(true); }}
-                  className="flex items-center gap-1 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white px-2.5 sm:px-3 py-1.5 rounded-xl font-bold text-xs shadow-xs transition-all cursor-pointer"
+                  className="min-h-[38px] px-3 sm:px-3.5 rounded-lg bg-[#0F172A] hover:bg-[#1E3A8A] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   title="নতুন স্টাফ যুক্ত করুন"
                 >
-                  <Plus size={14} />
-                  <span className="text-xs">যুক্ত করুন</span>
+                  <Plus size={15} />
+                  <span>যুক্ত করুন</span>
                 </button>
 
-                <button 
+                <button
                   id="logout-btn"
                   onClick={handleLogout}
-                  className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
+                  className="min-h-[38px] min-w-[38px] px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-red-50 hover:border-red-200 text-slate-600 hover:text-red-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
                   title="এডমিন লগআউট"
+                  aria-label="এডমিন লগআউট"
                 >
-                  <LogOut size={16} />
+                  <LogOut size={15} />
+                  <span className="hidden sm:inline">লগআউট</span>
                 </button>
-              </div>
+              </>
             ) : (
-              <button 
+              <button
                 id="admin-login-btn"
                 onClick={() => {
                   setPinInput('');
@@ -741,19 +762,19 @@ export default function App() {
                   setIsPinModalOpen(true);
                   setTimeout(() => pinInputRef.current?.focus(), 150);
                 }}
-                className="flex items-center gap-1 bg-slate-900 hover:bg-indigo-600 active:scale-95 text-white px-2.5 sm:px-3 py-1.5 rounded-xl font-semibold text-xs transition-all shadow-xs cursor-pointer"
+                className="min-h-[38px] px-3.5 rounded-lg bg-[#0F172A] hover:bg-[#1E3A8A] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <KeyRound size={13} />
+                <KeyRound size={14} />
                 <span>এডমিন</span>
               </button>
             )}
 
-            {/* Lock Portal Button */}
             <button
               id="lock-portal-header-btn"
               onClick={handlePortalLock}
-              className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
-              title="পোর্টাল লক করুন (PIN স্ক্রিনে ফিরুন)"
+              className="min-h-[38px] min-w-[38px] rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              title="পোর্টাল লক করুন"
+              aria-label="পোর্টাল লক করুন"
             >
               <Lock size={15} />
             </button>
@@ -761,47 +782,111 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Container */}
-      <main className="max-w-4xl mx-auto px-3 sm:px-4 pt-4 space-y-4">
-        
-        {/* Notice Banner */}
+      {/* Main Content Container */}
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-5">
+
+        {/* Admin Executive Export & Branding Toolbar (Admin-Only) */}
+        {isAdmin && (
+          <section className="bg-white rounded-2xl border border-slate-200/90 shadow-[0_1px_4px_rgba(15,23,42,0.04)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <ShieldCheck size={16} className="text-[#1E3A8A] shrink-0" />
+                <h2 className="text-sm font-bold text-slate-900">
+                  অ্যাডমিন কন্ট্রোল ও অফিশিয়াল ডকুমেন্ট এক্সপোর্ট
+                </h2>
+              </div>
+              <p className="text-xs text-slate-500 font-medium">
+                প্রতিষ্ঠানের লোগো আপলোড, পোর্টাল পিন পরিবর্তন এবং HD ছবি ও PDF ডাউনলোড
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                id="upload-logo-btn"
+                onClick={() => setIsLogoModalOpen(true)}
+                className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                title="গোল অফিসিয়াল লোগো আপলোড বা পরিবর্তন করুন"
+              >
+                <Upload size={14} className="text-[#1E3A8A]" />
+                <span>লোগো আপলোড</span>
+              </button>
+
+              <button
+                id="portal-pin-settings-btn"
+                onClick={() => setIsPortalPinModalOpen(true)}
+                className="min-h-[42px] px-3.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                title="৪ ডিজিটের পোর্টাল এক্সেস পিন পরিবর্তন করুন"
+              >
+                <KeyRound size={14} className="text-slate-600" />
+                <span>পিন:</span>
+                <span className="font-mono tabular-nums font-bold text-slate-900">{portalPin}</span>
+              </button>
+
+              <button
+                id="download-phone-frame-image-btn"
+                onClick={handleExportImage}
+                disabled={isExporting}
+                className="flex-1 sm:flex-initial min-h-[42px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                title="অফিসিয়াল HD ছবি (PNG) ডাউনলোড করুন"
+              >
+                {isExporting ? <Loader2 size={15} className="animate-spin" /> : <ImageIcon size={15} className="text-[#1E3A8A]" />}
+                <span>ছবি ডাউনলোড</span>
+              </button>
+
+              <button
+                id="download-phone-frame-pdf-btn"
+                onClick={handleExportPdf}
+                disabled={isExporting}
+                className="flex-1 sm:flex-initial min-h-[42px] px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E3A8A] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                title="অফিসিয়াল PDF ডকুমেন্ট ডাউনলোড করুন"
+              >
+                {isExporting ? <Loader2 size={15} className="animate-spin" /> : <FileDown size={15} />}
+                <span>PDF ডাউনলোড</span>
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Formal Notice Banner */}
         <AnimatePresence>
           {showNotice && (
-            <motion.div 
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              className="bg-amber-50/90 border border-amber-200/90 rounded-xl p-3 sm:p-3.5 shadow-xs relative overflow-hidden"
+            <motion.div
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16 }}
+              className="bg-amber-50/85 border border-amber-200/90 rounded-2xl p-4 relative shadow-2xs"
             >
-              <div className="flex items-start gap-2.5">
-                <div className="bg-amber-100 text-amber-700 p-1.5 rounded-lg shrink-0 mt-0.5">
+              <div className="flex items-start gap-3 pr-8">
+                <div className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5">
                   <Info size={16} />
                 </div>
-                <div className="flex-1 min-w-0 pr-6">
-                  <div className="flex items-center gap-2 mb-0.5">
-                    <span className="text-amber-900 font-bold text-xs uppercase tracking-wide">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2.5 mb-1">
+                    <span className="text-amber-950 font-bold text-xs">
                       জরুরি নোটিশ
                     </span>
                     {isAdmin && (
-                      <button 
+                      <button
                         id="edit-notice-btn"
                         onClick={() => { setFormNotice(noticeContent); setIsNoticeModalOpen(true); }}
-                        className="text-amber-700 hover:text-amber-900 bg-amber-200/60 hover:bg-amber-200 text-[10px] font-bold px-1.5 py-0.5 rounded transition-colors flex items-center gap-1 cursor-pointer"
+                        className="text-amber-800 hover:text-amber-950 bg-amber-100 hover:bg-amber-200/80 text-[11px] font-semibold px-2 py-0.5 rounded-md transition-colors flex items-center gap-1 cursor-pointer"
                         title="নোটিশ এডিট করুন"
                       >
                         <Edit3 size={11} />
-                        <span>এডিট</span>
+                        <span>সম্পাদনা</span>
                       </button>
                     )}
                   </div>
-                  <p className="text-amber-900/90 text-xs sm:text-[13px] leading-relaxed font-medium">
+                  <p className="text-amber-950/90 text-xs sm:text-[13px] leading-relaxed font-medium">
                     {noticeContent}
                   </p>
                 </div>
-                <button 
+                <button
                   onClick={() => setShowNotice(false)}
-                  className="absolute top-2.5 right-2.5 text-amber-500 hover:text-amber-800 p-1 rounded-md transition-colors cursor-pointer"
+                  className="absolute top-3 right-3 min-w-[32px] min-h-[32px] flex items-center justify-center text-amber-700 hover:text-amber-950 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer"
                   title="বন্ধ করুন"
+                  aria-label="নোটিশ বন্ধ করুন"
                 >
                   <X size={15} />
                 </button>
@@ -811,47 +896,44 @@ export default function App() {
         </AnimatePresence>
 
         {/* Search & Category Filter Card */}
-        <div className="bg-white rounded-xl border border-slate-200/80 p-3 sm:p-4 shadow-xs space-y-3">
-          
-          {/* Search Input */}
+        <section className="bg-white rounded-2xl border border-slate-200/90 shadow-[0_1px_4px_rgba(15,23,42,0.04)] p-3.5 sm:p-4 space-y-3">
           <div className="relative">
-            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-            <input 
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <input
               id="staff-search-input"
-              type="text" 
-              placeholder="স্টাফের নাম বা নম্বর দিয়ে সহজে খুঁজুন..." 
+              type="text"
+              placeholder="স্টাফের নাম বা মোবাইল নম্বর দিয়ে খুঁজুন..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-slate-50 border border-slate-200 hover:border-slate-300 focus:border-indigo-500 focus:bg-white rounded-lg py-2 pl-9 pr-8 text-xs sm:text-sm font-medium outline-none transition-all"
+              className="w-full h-11 bg-slate-50 border border-slate-200 hover:border-slate-300 focus:border-[#1E3A8A] focus:bg-white rounded-xl pl-10 pr-10 text-xs sm:text-sm font-medium text-slate-900 outline-none transition-colors"
             />
             {searchQuery && (
-              <button 
+              <button
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+                aria-label="সার্চ মুছুন"
               >
-                <X size={14} />
+                <X size={15} />
               </button>
             )}
           </div>
 
-          {/* Category Filter Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            <button 
+            <button
               onClick={() => setSelectedCategory('All')}
               className={cn(
-                "px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 shrink-0 border cursor-pointer",
-                selectedCategory === 'All' 
-                  ? "bg-slate-900 text-white border-slate-900 shadow-xs" 
-                  : "bg-slate-50 text-slate-600 border-slate-200/80 hover:bg-slate-100"
+                "min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors flex items-center gap-1.5 shrink-0 border cursor-pointer",
+                selectedCategory === 'All'
+                  ? "bg-[#0F172A] text-white border-[#0F172A]"
+                  : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
               )}
             >
-              <Users size={12} />
               <span>সকল পদবী</span>
               <span className={cn(
-                "text-[10px] px-1.5 py-0.2 rounded-full font-extrabold",
-                selectedCategory === 'All' ? "bg-slate-700 text-white" : "bg-slate-200 text-slate-600"
+                "font-mono tabular-nums text-[11px]",
+                selectedCategory === 'All' ? "text-slate-300" : "text-slate-400"
               )}>
-                {categoryCounts['All'] || 0}
+                ({categoryCounts['All'] || 0})
               </span>
             </button>
 
@@ -859,254 +941,212 @@ export default function App() {
               const count = categoryCounts[cat] || 0;
               const isSelected = selectedCategory === cat;
               return (
-                <button 
+                <button
                   key={cat}
                   onClick={() => setSelectedCategory(cat)}
                   className={cn(
-                    "px-2.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 shrink-0 border cursor-pointer",
-                    isSelected 
-                      ? "bg-indigo-600 text-white border-indigo-600 shadow-xs" 
-                      : "bg-slate-50 text-slate-600 border-slate-200/80 hover:bg-slate-100"
+                    "min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors flex items-center gap-1.5 shrink-0 border cursor-pointer",
+                    isSelected
+                      ? "bg-[#0F172A] text-white border-[#0F172A]"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                   )}
                 >
                   <span>{cat}</span>
                   <span className={cn(
-                    "text-[10px] px-1.5 py-0.2 rounded-full font-extrabold",
-                    isSelected ? "bg-indigo-700 text-white" : "bg-slate-200 text-slate-600"
+                    "font-mono tabular-nums text-[11px]",
+                    isSelected ? "text-slate-300" : "text-slate-400"
                   )}>
-                    {count}
+                    ({count})
                   </span>
                 </button>
               );
             })}
           </div>
-        </div>
-
-        {/* Neumorphic Official Phone Frame Image & PDF Export Banner - ADMIN ONLY */}
-        {isAdmin && (
-          <div className="neu-flat rounded-2xl p-3.5 sm:p-4 border border-white/80 flex flex-col md:flex-row items-start md:items-center justify-between gap-3.5">
-            <div className="flex items-center gap-3 w-full md:w-auto">
-              <div className="w-11 h-11 rounded-2xl neu-inset flex items-center justify-center text-indigo-600 shrink-0">
-                <Smartphone size={22} />
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs sm:text-sm font-black text-slate-800 tracking-tight">অফিশিয়াল ফোন ফ্রেম ডিরেক্টরি</span>
-                  <span className="bg-amber-100 text-amber-800 text-[9px] font-extrabold px-1.5 py-0.5 rounded-md border border-amber-200">
-                    অ্যাডমিন প্যানেল
-                  </span>
-                  <span className="bg-emerald-100 text-emerald-800 text-[9px] font-extrabold px-1.5 py-0.5 rounded-md border border-emerald-200">
-                    বাংলা নাম সমর্থিত
-                  </span>
-                  <span className="bg-indigo-100 text-indigo-800 text-[9px] font-extrabold px-1.5 py-0.5 rounded-md border border-indigo-200">
-                    HD 1080p
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-500 font-medium leading-tight mt-0.5">
-                  সব এমপ্লয়িদের বাংলা নাম, পদবী, মেথড ও নাম্বার সহ মোবাইল সাইজ ছবি ও PDF ডাউনলোড করুন
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 w-full md:w-auto justify-end">
-              <button
-                id="download-phone-frame-image-btn"
-                onClick={handleExportImage}
-                disabled={isExporting}
-                className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer disabled:opacity-50"
-                title="বাংলা নাম স্পষ্ট সহ মোবাইল ফ্রেমের HD ছবি (PNG) ডাউনলোড করুন"
-              >
-                {isExporting ? <Loader2 size={15} className="animate-spin" /> : <ImageIcon size={15} />}
-                <span>ছবি ডাউনলোড</span>
-              </button>
-
-              <button
-                id="download-phone-frame-pdf-btn"
-                onClick={handleExportPdf}
-                disabled={isExporting}
-                className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl neu-btn-action font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs active:scale-95 cursor-pointer disabled:opacity-50"
-                title="বাংলা নাম স্পষ্ট সহ মোবাইল ফ্রেমের PDF ডাউনলোড করুন"
-              >
-                {isExporting ? <Loader2 size={15} className="animate-spin" /> : <FileDown size={15} />}
-                <span>PDF ডাউনলোড</span>
-              </button>
-            </div>
-          </div>
-        )}
+        </section>
 
         {/* Directory Listings */}
         {filteredStaff.length === 0 ? (
-          <div className="bg-white rounded-xl border border-slate-200/80 p-8 text-center space-y-2">
-            <div className="w-12 h-12 bg-slate-100 text-slate-400 rounded-full flex items-center justify-center mx-auto">
-              <Search size={22} />
+          <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2.5">
+            <div className="w-11 h-11 bg-slate-100 text-slate-500 rounded-xl flex items-center justify-center mx-auto">
+              <Search size={20} />
             </div>
-            <h3 className="font-bold text-sm text-slate-800">কোনো তথ্য পাওয়া যায়নি</h3>
+            <h3 className="font-bold text-sm text-slate-900">কোনো তথ্য পাওয়া যায়নি</h3>
             <p className="text-xs text-slate-500 max-w-xs mx-auto">
               "{searchQuery}" এর সাথে মিলে এমন কোনো নাম বা নম্বর খুঁজে পাওয়া যায়নি।
             </p>
-            <button 
+            <button
               onClick={() => { setSearchQuery(''); setSelectedCategory('All'); }}
-              className="mt-2 text-xs font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+              className="mt-1 inline-flex items-center justify-center min-h-[40px] px-4 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-800 cursor-pointer transition-colors"
             >
               ফিল্টার রিসেট করুন
             </button>
           </div>
         ) : (
-          STAFF_CATEGORIES.map((category) => {
-            const members = groupedStaff[category];
-            if (members.length === 0) return null;
+          <div className="space-y-7">
+            {STAFF_CATEGORIES.map((category) => {
+              const members = groupedStaff[category];
+              if (members.length === 0) return null;
 
-            return (
-              <section key={category} className="space-y-2.5">
-                
-                {/* Category Header */}
-                <div className="flex items-center justify-between px-1">
-                  <div className="flex items-center gap-2">
-                    <span className="w-5 h-5 bg-indigo-600 text-white text-[10px] font-black rounded-md flex items-center justify-center shadow-xs">
-                      {categoryBanglaNum[category]}
-                    </span>
-                    <h2 className="font-bold text-sm text-slate-800 tracking-tight">
-                      {CATEGORY_TITLE_BN[category]?.symbol} {CATEGORY_TITLE_BN[category]?.bn || category}
-                    </h2>
-                    <span className="bg-slate-100 text-slate-600 text-[10px] font-bold px-1.5 py-0.5 rounded border border-slate-200">
+              return (
+                <section key={category} className="space-y-3">
+                  {/* Formal Section Header */}
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="font-mono tabular-nums text-xs font-bold text-white bg-[#0F172A] px-2.5 py-1 rounded-md shrink-0">
+                        {categoryBanglaNum[category]}
+                      </span>
+                      <h2 className="font-bold text-sm sm:text-base text-slate-900 tracking-tight truncate">
+                        {FORMAL_CATEGORY_BN[category]?.title || category}
+                      </h2>
+                    </div>
+                    <span className="text-xs font-semibold text-slate-500 tabular-nums-strict whitespace-nowrap shrink-0">
                       {members.length} জন
                     </span>
                   </div>
-                </div>
 
-                {/* Staff Cards Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <AnimatePresence mode="popLayout">
-                    {members.map((s, index) => {
-                      const theme = methodThemes[s.method] || methodThemes.bKash;
-                      const isCopied = copiedId === s.id;
+                  {/* Staff Cards Grid */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <AnimatePresence mode="popLayout">
+                      {members.map((s) => {
+                        const mStyle = methodStyles[s.method] || methodStyles.bKash;
+                        const isCopied = copiedId === s.id;
 
-                      return (
-                        <motion.div
-                          key={s.id}
-                          layout
-                          initial={{ opacity: 0, scale: 0.98 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          exit={{ opacity: 0, scale: 0.95 }}
-                          transition={{ delay: index * 0.03, duration: 0.15 }}
-                          className={cn(
-                            "group rounded-xl p-2.5 sm:p-3 border shadow-2xs transition-all duration-150 relative flex items-center gap-2.5",
-                            theme.cardBg,
-                            theme.cardBorder,
-                            theme.cardHoverBorder
-                          )}
-                        >
-                          {/* Distinct 3D Cartoon Avatar (Bust Shot: Chest to Head) */}
-                          <div className="relative shrink-0">
-                            <img
-                              src={getStaffCartoonAvatar(s)}
-                              alt={s.name}
-                              referrerPolicy="no-referrer"
-                              className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl object-cover shadow-2xs border border-slate-200/90 bg-slate-100 group-hover:scale-105 transition-transform"
-                              onError={(e) => {
-                                e.currentTarget.src = isLikelyFemale(s.name) ? '/avatars/girl_1.jpg' : '/avatars/boy_1.jpg';
-                              }}
-                            />
-                            {/* Status Indicator Dot */}
-                            <span 
-                              className={cn(
-                                "absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-white shadow-xs",
-                                theme.dotColor
-                              )} 
-                              title={`Payment: ${s.method}`}
-                            />
-                          </div>
+                        return (
+                          <motion.div
+                            key={s.id}
+                            layout
+                            initial={{ opacity: 0, y: 4 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, scale: 0.98 }}
+                            transition={{ duration: 0.14 }}
+                            className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/90 shadow-[0_1px_4px_rgba(15,23,42,0.05)] hover:shadow-[0_6px_18px_rgba(15,23,42,0.08)] hover:border-slate-300 transition-all flex items-center justify-between gap-3"
+                          >
+                            {/* Left: Circular Avatar + Name + Number neatly below Name */}
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <img
+                                src={getStaffCartoonAvatar(s)}
+                                alt={s.name}
+                                referrerPolicy="no-referrer"
+                                className="w-12 h-12 sm:w-13 sm:h-13 rounded-full object-cover border-2 border-slate-100 ring-1 ring-slate-200 bg-slate-100 shrink-0"
+                                onError={(e) => {
+                                  e.currentTarget.src = isLikelyFemale(s.name) ? '/avatars/girl_1.jpg' : '/avatars/boy_1.jpg';
+                                }}
+                              />
 
-                          {/* Member Info */}
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between gap-1 mb-1">
-                              <h3 className="font-bold text-xs sm:text-[13px] text-slate-900 truncate leading-snug">
-                                {s.name}
-                              </h3>
-                              
-                              {/* Payment Method Badge */}
+                              <div className="min-w-0 flex-1">
+                                <h3 className="font-bold text-sm sm:text-[15px] text-slate-900 truncate leading-snug">
+                                  {s.name}
+                                </h3>
+
+                                <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                                  <div className={cn(
+                                    "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono tabular-nums text-xs sm:text-[13px] font-bold tracking-wide max-w-full",
+                                    mStyle.numberBox
+                                  )}>
+                                    <Phone size={12} className="text-slate-500 shrink-0" />
+                                    <span className="truncate">{s.number}</span>
+                                  </div>
+
+                                  {isAdmin && (
+                                    <div className="inline-flex items-center gap-0.5">
+                                      <button
+                                        onClick={() => handleEdit(s)}
+                                        className="min-w-[30px] min-h-[30px] flex items-center justify-center text-slate-400 hover:text-[#1E3A8A] hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                                        title="তথ্য সংশোধন"
+                                        aria-label="তথ্য সংশোধন"
+                                      >
+                                        <Edit3 size={13} />
+                                      </button>
+                                      <button
+                                        onClick={() => handleDeleteClick(s)}
+                                        className="min-w-[30px] min-h-[30px] flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                                        title="মুছে ফেলুন"
+                                        aria-label="মুছে ফেলুন"
+                                      >
+                                        <Trash2 size={13} />
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Right Column: High-Grade Payment Method directly above Copy Button */}
+                            <div className="flex flex-col items-end justify-center gap-1.5 shrink-0">
                               <span className={cn(
-                                "px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider border leading-none shrink-0",
-                                theme.badgeBg,
-                                theme.badgeBorder
+                                "px-2.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider leading-tight select-none",
+                                mStyle.badge
                               )}>
                                 {s.method}
                               </span>
-                            </div>
 
-                            {/* Phone & Actions Row */}
-                            <div className="flex items-center justify-between gap-1.5">
-                              
-                              {/* Phone Number Display with Payment Method matching colors */}
-                              <div className={cn(
-                                "flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] sm:text-xs font-mono font-bold tracking-tight min-w-0 transition-colors shadow-2xs",
-                                theme.numberBox
-                              )}>
-                                <Phone size={10} className={cn("shrink-0", theme.numberIcon)} />
-                                <span className="truncate">{s.number}</span>
-                              </div>
-
-                              {/* Copy & Admin Controls */}
-                              <div className="flex items-center gap-1 shrink-0">
-                                
-                                {isAdmin && (
-                                  <div className="flex items-center gap-0.5 border-r border-slate-200 pr-1 mr-0.5">
-                                    <button
-                                      onClick={() => handleEdit(s)}
-                                      className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors cursor-pointer"
-                                      title="তথ্য সংশোধন"
-                                    >
-                                      <Edit3 size={12} />
-                                    </button>
-                                    <button
-                                      onClick={() => handleDeleteClick(s)}
-                                      className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors cursor-pointer"
-                                      title="মুছে ফেলুন"
-                                    >
-                                      <Trash2 size={12} />
-                                    </button>
-                                  </div>
+                              <button
+                                onClick={() => handleCopy(s.id, s.number)}
+                                className={cn(
+                                  "min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors border flex items-center gap-1.5 cursor-pointer whitespace-nowrap",
+                                  isCopied
+                                    ? "bg-emerald-700 text-white border-emerald-700"
+                                    : "bg-slate-50 hover:bg-[#0F172A] text-slate-700 hover:text-white border-slate-200 hover:border-[#0F172A]"
                                 )}
-
-                                <button
-                                  onClick={() => handleCopy(s.id, s.number)}
-                                  className={cn(
-                                    "flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-bold transition-all border active:scale-95 cursor-pointer shadow-2xs",
-                                    isCopied
-                                      ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
-                                      : cn("hover:shadow-xs", theme.copyBtn)
-                                  )}
-                                  title="নম্বর কপি করুন"
-                                >
-                                  {isCopied ? <Check size={11} className="stroke-[3]" /> : <Copy size={11} />}
-                                  <span>{isCopied ? 'কপি হয়েছে' : 'কপি'}</span>
-                                </button>
-                              </div>
-
+                                title="নম্বর কপি করুন"
+                              >
+                                {isCopied ? <Check size={13} strokeWidth={2.5} /> : <Copy size={13} />}
+                                <span>{isCopied ? 'কপি হয়েছে' : 'কপি'}</span>
+                              </button>
                             </div>
-                          </div>
-                        </motion.div>
-                      );
-                    })}
-                  </AnimatePresence>
-                </div>
-              </section>
-            );
-          })
+                          </motion.div>
+                        );
+                      })}
+                    </AnimatePresence>
+                  </div>
+                </section>
+              );
+            })}
+          </div>
         )}
-
       </main>
 
-      {/* Footer */}
-      <footer className="mt-12 border-t border-slate-200/80 bg-white py-6">
-        <div className="max-w-4xl mx-auto px-4 text-center space-y-1.5">
-          <p className="text-xs font-bold text-slate-800">UNITY EARNING DIRECTORY</p>
-          <p className="text-[11px] text-slate-400">
-            নিরাপদ ও নির্ভরযোগ্য ই-লার্নিং স্টাফ ম্যানেজমেন্ট সিস্টেম
-          </p>
-          <p className="text-[10px] text-slate-400 pt-1">
-            © {new Date().getFullYear()} Unity Earning. All rights reserved.
-          </p>
+      {/* Formal Institutional Footer with Admin Approval & Flowing Signature */}
+      <footer className="mt-10 border-t border-slate-200 bg-white">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-7 flex flex-col sm:flex-row items-start sm:items-end justify-between gap-6">
+          <div className="flex items-center gap-3">
+            <div className={cn(
+              "w-10 h-10 rounded-full overflow-hidden border border-slate-200 flex items-center justify-center shrink-0",
+              portalLogoUrl ? "bg-white" : "bg-[#0F172A] text-white"
+            )}>
+              {portalLogoUrl ? (
+                <img
+                  src={portalLogoUrl}
+                  alt="Unity Earning Logo"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span className="font-extrabold text-xs tracking-wider">UE</span>
+              )}
+            </div>
+            <div>
+              <p className="text-sm font-extrabold text-slate-900 tracking-tight leading-none">UNITY EARNING</p>
+              <p className="text-[11px] font-semibold text-slate-500 mt-1">
+                E-Learning Platform · © {new Date().getFullYear()} All rights reserved.
+              </p>
+            </div>
+          </div>
+
+          {/* Admin Identification First ("Jihadul Islam"), Then Authentic Flowing Signature */}
+          <div className="w-full sm:w-auto sm:text-right border-t sm:border-t-0 pt-4 sm:pt-0 border-slate-100 flex flex-col sm:items-end">
+            <p className="text-[10px] font-bold tracking-wider uppercase text-slate-500">
+              Approved by Admin
+            </p>
+            <p className="text-sm font-extrabold text-slate-900 mt-0.5">
+              Jihadul Islam
+            </p>
+            <AdminSignature className="w-44 h-11 mt-1" />
+            <div className="w-44 border-t border-slate-300 mt-0.5 pt-1 sm:text-right">
+              <p className="text-[10px] font-semibold text-slate-500">
+                Authorized Signature
+              </p>
+            </div>
+          </div>
         </div>
       </footer>
 
@@ -1116,33 +1156,33 @@ export default function App() {
       <AnimatePresence>
         {isPinModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsPinModalOpen(false)}
-              className="absolute inset-0 bg-slate-950/60 backdrop-blur-xs"
+              className="absolute inset-0 bg-slate-950/55 backdrop-blur-[2px]"
             />
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
+              exit={{ opacity: 0, scale: 0.97, y: 8 }}
               className={cn(
-                "relative bg-white w-full max-w-xs rounded-2xl shadow-2xl p-5 border border-slate-200 transition-all",
+                "relative bg-white w-full max-w-xs rounded-2xl shadow-xl p-6 border border-slate-200 transition-all",
                 pinError && "animate-shake border-red-400 ring-2 ring-red-100"
               )}
             >
-              <div className="text-center space-y-2 mb-4">
-                <div className="w-11 h-11 bg-indigo-50 text-indigo-600 rounded-xl flex items-center justify-center mx-auto border border-indigo-100 shadow-xs">
-                  <Lock size={20} />
+              <div className="text-center space-y-2 mb-5">
+                <div className="w-11 h-11 bg-[#0F172A] text-white rounded-xl flex items-center justify-center mx-auto">
+                  <Lock size={19} />
                 </div>
-                <h3 className="font-extrabold text-sm text-slate-900">এডমিন পিন প্রবেশ করান</h3>
-                <p className="text-[11px] text-slate-500 font-medium">
+                <h3 className="font-bold text-base text-slate-900">এডমিন পিন প্রবেশ করান</h3>
+                <p className="text-xs text-slate-500 font-medium">
                   পরিচালনা প্যানেলে প্রবেশের জন্য নির্ধারিত ৬ সংখ্যার পিন কোড দিন
                 </p>
               </div>
 
-              <form onSubmit={handlePinSubmit} className="space-y-3">
+              <form onSubmit={handlePinSubmit} className="space-y-3.5">
                 <div className="relative">
                   <input
                     ref={pinInputRef}
@@ -1155,20 +1195,21 @@ export default function App() {
                       if (pinError) setPinError(false);
                     }}
                     placeholder="PIN Code"
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-600 focus:bg-white rounded-xl px-3 py-2.5 text-center text-lg tracking-widest font-mono font-bold outline-none transition-all"
+                    className="w-full h-11 bg-slate-50 border border-slate-200 focus:border-[#0F172A] focus:bg-white rounded-xl px-3 pr-10 text-center text-base tracking-widest font-mono tabular-nums font-bold outline-none transition-colors"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPinText(!showPinText)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="পিন দেখুন"
                   >
                     {showPinText ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
                 </div>
 
                 {pinError && (
-                  <div className="flex items-center justify-center gap-1 text-red-600 text-[11px] font-bold">
-                    <AlertCircle size={13} />
+                  <div className="flex items-center justify-center gap-1.5 text-red-600 text-xs font-semibold">
+                    <AlertCircle size={14} />
                     <span>ভুল পিন কোড! সঠিক পিন দিন।</span>
                   </div>
                 )}
@@ -1177,14 +1218,14 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setIsPinModalOpen(false)}
-                    className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold py-2 rounded-lg transition-colors cursor-pointer"
+                    className="flex-1 min-h-[42px] bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
                   >
                     বাতিল
                   </button>
                   <button
                     id="submit-pin-btn"
                     type="submit"
-                    className="flex-1 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-xs font-bold py-2 rounded-lg shadow-xs transition-all cursor-pointer"
+                    className="flex-1 min-h-[42px] bg-[#0F172A] hover:bg-[#1E3A8A] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
                   >
                     লগইন করুন
                   </button>
@@ -1199,51 +1240,49 @@ export default function App() {
       <AnimatePresence>
         {isModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsModalOpen(false)}
-              className="absolute inset-0 bg-slate-950/60 backdrop-blur-xs"
+              className="absolute inset-0 bg-slate-950/55 backdrop-blur-[2px]"
             />
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95, y: 15 }}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              className="relative bg-white w-full max-w-md max-h-[90vh] flex flex-col rounded-2xl shadow-2xl overflow-hidden border border-slate-200"
+              exit={{ opacity: 0, scale: 0.97, y: 10 }}
+              className="relative bg-white w-full max-w-md max-h-[90vh] flex flex-col rounded-2xl shadow-xl overflow-hidden border border-slate-200"
             >
-              <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50 shrink-0">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 bg-indigo-600 text-white rounded-lg flex items-center justify-center font-bold text-xs">
-                    {editingStaff ? <Edit3 size={14} /> : <Plus size={14} />}
+              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 bg-[#0F172A] text-white rounded-lg flex items-center justify-center">
+                    {editingStaff ? <Edit3 size={15} /> : <Plus size={15} />}
                   </div>
-                  <div>
-                    <h3 className="text-xs sm:text-sm font-bold text-slate-900">
-                      {editingStaff ? 'স্টাফ তথ্য পরিবর্তন' : 'নতুন স্টাফ যুক্তকরণ'}
-                    </h3>
-                  </div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {editingStaff ? 'স্টাফ তথ্য পরিবর্তন' : 'নতুন স্টাফ যুক্তকরণ'}
+                  </h3>
                 </div>
-                <button 
-                  onClick={() => setIsModalOpen(false)} 
-                  className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+                <button
+                  onClick={() => setIsModalOpen(false)}
+                  className="min-w-[34px] min-h-[34px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 rounded-lg cursor-pointer transition-colors"
+                  aria-label="বন্ধ করুন"
                 >
                   <X size={16} />
                 </button>
               </div>
 
-              <form onSubmit={handleSubmit} className="p-4 space-y-3.5 overflow-y-auto flex-1">
-                
+              <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1">
                 {/* Profile Picture Selector Section */}
-                <div className="bg-slate-50/80 border border-slate-200/90 rounded-xl p-3 space-y-2.5">
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
                   <div className="flex items-center justify-between">
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      প্রোফাইল ছবি / অবতার (Profile Picture)
+                    <label className="block text-xs font-semibold text-slate-700">
+                      প্রোফাইল ছবি / অবতার
                     </label>
                     {formPhotoUrl && (
                       <button
                         type="button"
                         onClick={() => setFormPhotoUrl('')}
-                        className="text-[10px] text-red-600 hover:text-red-700 font-bold hover:underline cursor-pointer"
+                        className="text-xs text-red-600 hover:text-red-700 font-semibold hover:underline cursor-pointer"
                       >
                         ছবি রিমুভ
                       </button>
@@ -1251,14 +1290,13 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center gap-3">
-                    {/* Picture Preview */}
                     <div className="relative shrink-0">
                       {formPhotoUrl ? (
                         <div className="relative">
                           <img
                             src={formPhotoUrl}
                             alt="Preview"
-                            className="w-14 h-14 rounded-xl object-cover border-2 border-indigo-600 shadow-sm"
+                            className="w-14 h-14 rounded-full object-cover border border-slate-300"
                             onError={(e) => {
                               e.currentTarget.style.display = 'none';
                             }}
@@ -1266,7 +1304,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => setFormPhotoUrl('')}
-                            className="absolute -top-1.5 -right-1.5 bg-red-600 text-white rounded-full p-0.5 shadow-xs hover:bg-red-700 cursor-pointer"
+                            className="absolute -top-1 -right-1 bg-red-600 text-white rounded-full p-0.5 shadow-xs hover:bg-red-700 cursor-pointer"
                             title="মুছে ফেলুন"
                           >
                             <X size={12} />
@@ -1277,21 +1315,19 @@ export default function App() {
                           <img
                             src={getStaffCartoonAvatar({ name: formName.trim() })}
                             alt="Auto Assigned"
-                            className="w-14 h-14 rounded-xl object-cover border-2 border-emerald-500 shadow-sm"
+                            className="w-14 h-14 rounded-full object-cover border border-slate-300"
                           />
-                          <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 bg-emerald-600 text-[9px] text-white px-1 py-0.5 rounded font-bold whitespace-nowrap shadow-xs">
+                          <span className="block text-center text-[10px] text-slate-500 font-semibold mt-1">
                             অটো অবতার
                           </span>
                         </div>
                       ) : (
-                        <div className="w-14 h-14 rounded-xl bg-slate-100 border-2 border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400">
-                          <UserIcon size={22} />
-                          <span className="text-[9px] font-bold text-slate-500">ছবি নেই</span>
+                        <div className="w-14 h-14 rounded-full bg-white border border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400">
+                          <UserIcon size={20} />
                         </div>
                       )}
                     </div>
 
-                    {/* Quick Selection Buttons */}
                     <div className="flex-1 flex flex-wrap gap-1.5">
                       <input
                         type="file"
@@ -1303,9 +1339,9 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="flex items-center gap-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1.5 rounded-lg text-[11px] font-bold shadow-2xs transition-colors cursor-pointer"
+                        className="min-h-[34px] flex items-center gap-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
                       >
-                        <Upload size={12} className="text-indigo-600" />
+                        <Upload size={13} className="text-slate-600" />
                         <span>আপলোড</span>
                       </button>
 
@@ -1316,14 +1352,13 @@ export default function App() {
                           setShowUrlInput(false);
                         }}
                         className={cn(
-                          "flex items-center gap-1 border px-2.5 py-1.5 rounded-lg text-[11px] font-bold shadow-2xs transition-colors cursor-pointer",
+                          "min-h-[34px] flex items-center gap-1.5 border px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer",
                           showPhotoPresets
-                            ? "bg-indigo-600 text-white border-indigo-600"
+                            ? "bg-[#0F172A] text-white border-[#0F172A]"
                             : "bg-white hover:bg-slate-100 text-slate-700 border-slate-200"
                         )}
                       >
-                        <Sparkles size={12} className={showPhotoPresets ? "text-white" : "text-amber-500"} />
-                        <span>কার্টুন অবতার ({AVATAR_ITEMS.length}টি)</span>
+                        <span>অবতার ({AVATAR_ITEMS.length}টি)</span>
                       </button>
 
                       <button
@@ -1334,13 +1369,13 @@ export default function App() {
                           setShowUrlInput(false);
                         }}
                         className={cn(
-                          "flex items-center gap-1 border px-2 py-1.5 rounded-lg text-[11px] font-bold shadow-2xs transition-colors cursor-pointer",
+                          "min-h-[34px] flex items-center border px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer",
                           showPhotoPresets && avatarGenderFilter === 'boy'
-                            ? "bg-blue-600 text-white border-blue-600"
-                            : "bg-blue-50/70 hover:bg-blue-100 text-blue-700 border-blue-200"
+                            ? "bg-[#0F172A] text-white border-[#0F172A]"
+                            : "bg-white hover:bg-slate-100 text-slate-700 border-slate-200"
                         )}
                       >
-                        <span>👦 ছেলে</span>
+                        <span>ছেলে</span>
                       </button>
 
                       <button
@@ -1351,13 +1386,13 @@ export default function App() {
                           setShowUrlInput(false);
                         }}
                         className={cn(
-                          "flex items-center gap-1 border px-2 py-1.5 rounded-lg text-[11px] font-bold shadow-2xs transition-colors cursor-pointer",
+                          "min-h-[34px] flex items-center border px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer",
                           showPhotoPresets && avatarGenderFilter === 'girl'
-                            ? "bg-pink-600 text-white border-pink-600"
-                            : "bg-pink-50/70 hover:bg-pink-100 text-pink-700 border-pink-200"
+                            ? "bg-[#0F172A] text-white border-[#0F172A]"
+                            : "bg-white hover:bg-slate-100 text-slate-700 border-slate-200"
                         )}
                       >
-                        <span>👧 মেয়ে</span>
+                        <span>মেয়ে</span>
                       </button>
 
                       <button
@@ -1367,43 +1402,34 @@ export default function App() {
                           setShowPhotoPresets(false);
                         }}
                         className={cn(
-                          "flex items-center gap-1 border px-2 py-1.5 rounded-lg text-[11px] font-bold shadow-2xs transition-colors cursor-pointer",
+                          "min-h-[34px] flex items-center gap-1 border px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer",
                           showUrlInput
-                            ? "bg-indigo-600 text-white border-indigo-600"
+                            ? "bg-[#0F172A] text-white border-[#0F172A]"
                             : "bg-white hover:bg-slate-100 text-slate-700 border-slate-200"
                         )}
                       >
-                        <ImageIcon size={12} className={showUrlInput ? "text-white" : "text-slate-500"} />
+                        <ImageIcon size={13} />
                         <span>লিংক</span>
                       </button>
                     </div>
                   </div>
 
-                  {/* Preset Avatars Gallery */}
                   {showPhotoPresets && (
-                    <div className="pt-2 border-t border-slate-200/70 space-y-2 animate-fadeIn">
-                      <div className="flex items-center justify-between">
-                        <p className="text-[11px] text-slate-700 font-bold flex items-center gap-1">
-                          <Sparkles size={12} className="text-amber-500" />
-                          কার্টুন প্রোফাইল ছবি পছন্দ করুন (পেট থেকে মাথা পর্যন্ত ৩ডি ছবি):
-                        </p>
-                      </div>
-
-                      {/* Gender / Category Filter Tabs */}
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                    <div className="pt-2.5 border-t border-slate-200 space-y-2.5">
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                         {[
-                          { id: 'all', label: `সবগুলো (${AVATAR_ITEMS.length}টি)` },
-                          { id: 'boy', label: `👦 ছেলে কার্টুন (${BOY_AVATARS.length}টি)` },
-                          { id: 'girl', label: `👧 মেয়ে কার্টুন (${GIRL_AVATARS.length}টি)` },
+                          { id: 'all', label: `সব (${AVATAR_ITEMS.length})` },
+                          { id: 'boy', label: `ছেলে (${BOY_AVATARS.length})` },
+                          { id: 'girl', label: `মেয়ে (${GIRL_AVATARS.length})` },
                         ].map(tab => (
                           <button
                             key={tab.id}
                             type="button"
                             onClick={() => setAvatarGenderFilter(tab.id as any)}
                             className={cn(
-                              "px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 transition-all border cursor-pointer",
+                              "px-2.5 py-1 rounded-md text-xs font-semibold shrink-0 transition-colors border cursor-pointer",
                               avatarGenderFilter === tab.id
-                                ? "bg-indigo-600 text-white border-indigo-600 shadow-2xs"
+                                ? "bg-[#0F172A] text-white border-[#0F172A]"
                                 : "bg-white hover:bg-slate-100 text-slate-600 border-slate-200"
                             )}
                           >
@@ -1412,7 +1438,7 @@ export default function App() {
                         ))}
                       </div>
 
-                      <div className="grid grid-cols-5 sm:grid-cols-5 gap-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200 max-h-60 overflow-y-auto">
+                      <div className="grid grid-cols-5 gap-2 p-2 bg-white rounded-lg border border-slate-200 max-h-56 overflow-y-auto">
                         {AVATAR_ITEMS
                           .filter(item => avatarGenderFilter === 'all' || item.gender === avatarGenderFilter)
                           .map((item, idx) => {
@@ -1421,14 +1447,12 @@ export default function App() {
                               <button
                                 key={idx}
                                 type="button"
-                                onClick={() => {
-                                  setFormPhotoUrl(item.url);
-                                }}
+                                onClick={() => setFormPhotoUrl(item.url)}
                                 className={cn(
-                                  "group relative aspect-square rounded-xl overflow-hidden border-2 transition-all hover:scale-105 cursor-pointer flex items-center justify-center bg-white shadow-2xs",
-                                  isSelected 
-                                    ? "border-indigo-600 ring-2 ring-indigo-300 shadow-md" 
-                                    : "border-slate-200 hover:border-indigo-400"
+                                  "relative aspect-square rounded-full overflow-hidden border-2 transition-all cursor-pointer flex items-center justify-center bg-slate-50",
+                                  isSelected
+                                    ? "border-[#0F172A] ring-2 ring-slate-300"
+                                    : "border-slate-200 hover:border-slate-400"
                                 )}
                                 title={item.label}
                               >
@@ -1438,14 +1462,12 @@ export default function App() {
                                   referrerPolicy="no-referrer"
                                   className="w-full h-full object-cover"
                                 />
-                                {isSelected ? (
-                                  <div className="absolute inset-0 bg-indigo-600/35 rounded-lg flex items-center justify-center text-white backdrop-blur-[0.5px]">
-                                    <div className="w-5 h-5 bg-indigo-600 rounded-full flex items-center justify-center shadow-md">
+                                {isSelected && (
+                                  <div className="absolute inset-0 bg-slate-900/35 flex items-center justify-center">
+                                    <div className="w-5 h-5 bg-[#0F172A] rounded-full flex items-center justify-center">
                                       <Check size={12} className="stroke-[3] text-white" />
                                     </div>
                                   </div>
-                                ) : (
-                                  <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors" />
                                 )}
                               </button>
                             );
@@ -1454,43 +1476,42 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Custom URL Input */}
                   {showUrlInput && (
-                    <div className="pt-2 border-t border-slate-200/70 space-y-1 animate-fadeIn">
-                      <p className="text-[10px] text-slate-500 font-bold">অনলাইন ছবির URL দিন:</p>
+                    <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                      <p className="text-[11px] text-slate-600 font-semibold">অনলাইন ছবির URL দিন:</p>
                       <input
                         type="url"
                         value={formPhotoUrl}
                         onChange={(e) => setFormPhotoUrl(e.target.value)}
                         placeholder="https://example.com/photo.jpg"
-                        className="w-full bg-white border border-slate-200 focus:border-indigo-500 rounded-lg px-2.5 py-1.5 text-xs font-mono outline-none"
+                        className="w-full h-9 bg-white border border-slate-200 focus:border-[#0F172A] rounded-lg px-2.5 text-xs font-mono outline-none"
                       />
                     </div>
                   )}
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                     পুরো নাম (Full Name)
                   </label>
-                  <input 
-                    required 
-                    type="text" 
+                  <input
+                    required
+                    type="text"
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg px-3 py-2 text-xs font-medium outline-none transition-all"
+                    className="w-full h-11 bg-slate-50 border border-slate-200 focus:border-[#0F172A] focus:bg-white rounded-xl px-3 text-sm font-medium outline-none transition-colors"
                     placeholder="যেমন: সায়মা কায়সার"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                     পদবী (Category)
                   </label>
-                  <select 
+                  <select
                     value={formCategory}
                     onChange={(e) => setFormCategory(e.target.value as StaffCategory)}
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg px-3 py-2 text-xs font-medium outline-none transition-all"
+                    className="w-full h-11 bg-slate-50 border border-slate-200 focus:border-[#0F172A] focus:bg-white rounded-xl px-3 text-xs sm:text-sm font-medium outline-none transition-colors"
                   >
                     {STAFF_CATEGORIES.map(c => (
                       <option key={c} value={c}>{c}</option>
@@ -1499,10 +1520,10 @@ export default function App() {
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                     পেমেন্ট মেথড (Payment Method)
                   </label>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-4 gap-2">
                     {PAYMENT_METHODS.map(m => {
                       const isSelected = formMethod === m;
                       return (
@@ -1511,16 +1532,10 @@ export default function App() {
                           type="button"
                           onClick={() => setFormMethod(m)}
                           className={cn(
-                            "py-1.5 px-1 rounded-lg text-xs font-bold border transition-all text-center cursor-pointer",
+                            "min-h-[40px] rounded-xl text-xs font-semibold border transition-colors text-center cursor-pointer",
                             isSelected
-                              ? m === 'bKash' 
-                                ? 'bg-pink-600 text-white border-pink-600 shadow-xs'
-                                : m === 'Nagad'
-                                ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
-                                : m === 'Rocket'
-                                ? 'bg-purple-600 text-white border-purple-600 shadow-xs'
-                                : 'bg-amber-500 text-slate-950 font-black border-amber-500 shadow-xs'
-                              : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                              ? "bg-[#0F172A] text-white border-[#0F172A]"
+                              : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
                           )}
                         >
                           {m}
@@ -1531,15 +1546,15 @@ export default function App() {
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                     মোবাইল নম্বর (Phone Number)
                   </label>
-                  <input 
-                    required 
-                    type="tel" 
+                  <input
+                    required
+                    type="tel"
                     value={formNumber}
                     onChange={(e) => setFormNumber(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-lg px-3 py-2 text-xs font-mono font-medium outline-none transition-all"
+                    className="w-full h-11 bg-slate-50 border border-slate-200 focus:border-[#0F172A] focus:bg-white rounded-xl px-3 text-sm font-mono tabular-nums font-medium outline-none transition-colors"
                     placeholder="যেমন: 01612465402"
                   />
                 </div>
@@ -1548,15 +1563,15 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setIsModalOpen(false)}
-                    className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 rounded-lg text-xs transition-colors cursor-pointer"
+                    className="flex-1 min-h-[44px] bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold rounded-xl text-xs transition-colors cursor-pointer"
                   >
                     বাতিল
                   </button>
-                  <button 
-                    type="submit" 
-                    className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 rounded-lg text-xs shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  <button
+                    type="submit"
+                    className="flex-1 min-h-[44px] bg-[#0F172A] hover:bg-[#1E3A8A] text-white font-semibold rounded-xl text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Check size={14} />
+                    <Check size={15} />
                     <span>{editingStaff ? 'আপডেট করুন' : 'সেভ করুন'}</span>
                   </button>
                 </div>
@@ -1570,36 +1585,36 @@ export default function App() {
       <AnimatePresence>
         {isDeleteModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsDeleteModalOpen(false)}
-              className="absolute inset-0 bg-slate-950/60 backdrop-blur-xs"
+              className="absolute inset-0 bg-slate-950/55 backdrop-blur-[2px]"
             />
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95 }}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="relative bg-white w-full max-w-xs rounded-2xl shadow-2xl p-4 text-center border border-slate-200"
+              exit={{ opacity: 0, scale: 0.97 }}
+              className="relative bg-white w-full max-w-xs rounded-2xl shadow-xl p-6 text-center border border-slate-200"
             >
-              <div className="w-10 h-10 bg-red-50 text-red-600 rounded-xl flex items-center justify-center mx-auto mb-2.5">
+              <div className="w-11 h-11 bg-red-50 text-red-600 rounded-xl flex items-center justify-center mx-auto mb-3 border border-red-100">
                 <Trash2 size={20} />
               </div>
-              <h3 className="text-sm font-bold text-slate-900 mb-1">মুছে ফেলতে চান?</h3>
-              <p className="text-slate-500 text-xs mb-4">
-                আপনি কি নিশ্চিত যে <span className="font-bold text-slate-800">{staffToDelete?.name}</span> কে তালিকা থেকে ডিলিট করবেন?
+              <h3 className="text-base font-bold text-slate-900 mb-1">মুছে ফেলতে চান?</h3>
+              <p className="text-slate-600 text-xs mb-5 leading-relaxed">
+                আপনি কি নিশ্চিত যে <span className="font-bold text-slate-900">{staffToDelete?.name}</span> কে তালিকা থেকে ডিলিট করবেন?
               </p>
               <div className="flex gap-2">
-                <button 
+                <button
                   onClick={() => setIsDeleteModalOpen(false)}
-                  className="flex-1 py-2 bg-slate-100 text-slate-700 font-bold rounded-lg text-xs hover:bg-slate-200 transition-colors cursor-pointer"
+                  className="flex-1 min-h-[42px] bg-white border border-slate-200 text-slate-700 font-semibold rounded-xl text-xs hover:bg-slate-50 transition-colors cursor-pointer"
                 >
                   না
                 </button>
-                <button 
+                <button
                   onClick={confirmDelete}
-                  className="flex-1 py-2 bg-red-600 text-white font-bold rounded-lg text-xs hover:bg-red-700 shadow-xs transition-colors cursor-pointer"
+                  className="flex-1 min-h-[42px] bg-red-600 text-white font-semibold rounded-xl text-xs hover:bg-red-700 transition-colors cursor-pointer"
                 >
                   হ্যাঁ, মুছুন
                 </button>
@@ -1613,48 +1628,52 @@ export default function App() {
       <AnimatePresence>
         {isNoticeModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsNoticeModalOpen(false)}
-              className="absolute inset-0 bg-slate-950/60 backdrop-blur-xs"
+              className="absolute inset-0 bg-slate-950/55 backdrop-blur-[2px]"
             />
-            <motion.div 
-              initial={{ opacity: 0, scale: 0.95 }}
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="relative bg-white w-full max-w-sm rounded-2xl shadow-2xl p-4 border border-slate-200"
+              exit={{ opacity: 0, scale: 0.97 }}
+              className="relative bg-white w-full max-w-sm rounded-2xl shadow-xl p-5 border border-slate-200"
             >
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-xs sm:text-sm font-bold text-slate-900">জরুরি নোটিশ আপডেট</h3>
-                <button onClick={() => setIsNoticeModalOpen(false)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
+              <div className="flex items-center justify-between mb-3.5">
+                <h3 className="text-sm font-bold text-slate-900">জরুরি নোটিশ আপডেট</h3>
+                <button
+                  onClick={() => setIsNoticeModalOpen(false)}
+                  className="min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                  aria-label="বন্ধ করুন"
+                >
                   <X size={16} />
                 </button>
               </div>
-              <form onSubmit={handleUpdateNotice} className="space-y-3">
-                <textarea 
+              <form onSubmit={handleUpdateNotice} className="space-y-3.5">
+                <textarea
                   required
                   value={formNotice}
                   onChange={(e) => setFormNotice(e.target.value)}
                   placeholder="নোটিশের বক্তব্য লিখুন..."
                   rows={4}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs font-medium outline-none focus:border-indigo-500 focus:bg-white transition-all resize-none"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs sm:text-sm font-medium outline-none focus:border-[#0F172A] focus:bg-white transition-colors resize-none"
                 />
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() => setIsNoticeModalOpen(false)}
-                    className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2 rounded-lg text-xs transition-colors cursor-pointer"
+                    className="flex-1 min-h-[42px] bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold rounded-xl text-xs transition-colors cursor-pointer"
                   >
                     বাতিল
                   </button>
-                  <button 
+                  <button
                     type="submit"
-                    className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 rounded-lg text-xs shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="flex-1 min-h-[42px] bg-[#0F172A] hover:bg-[#1E3A8A] text-white font-semibold rounded-xl text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Check size={14} />
-                    <span>আপডেট নোটিশ</span>
+                    <span>আপডেট করুন</span>
                   </button>
                 </div>
               </form>
@@ -1674,6 +1693,90 @@ export default function App() {
         }}
       />
 
+      {/* 6. Official Circular Logo Upload Modal (Admin Only) */}
+      <AnimatePresence>
+        {isLogoModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center px-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsLogoModalOpen(false)}
+              className="absolute inset-0 bg-slate-950/55 backdrop-blur-[2px]"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 8 }}
+              className="relative bg-white w-full max-w-sm rounded-2xl shadow-xl p-6 border border-slate-200 text-center"
+            >
+              <button
+                type="button"
+                onClick={() => setIsLogoModalOpen(false)}
+                className="absolute top-4 right-4 min-w-[34px] min-h-[34px] rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
+                aria-label="বন্ধ করুন"
+              >
+                <X size={16} />
+              </button>
+
+              <h3 className="text-base font-bold text-slate-900">অফিসিয়াল লোগো ব্যবস্থাপনা</h3>
+              <p className="text-xs text-slate-500 font-medium mt-1">
+                আপলোড করা লোগো পোর্টাল হেডার, লক স্ক্রিন এবং PDF ও ছবিতে গোল আকারে প্রদর্শিত হবে
+              </p>
+
+              {/* Circular Logo Preview */}
+              <div className="my-6 flex justify-center">
+                <div className={cn(
+                  "w-24 h-24 rounded-full overflow-hidden border-2 border-[#c8a24b] shadow-md flex items-center justify-center",
+                  portalLogoUrl ? "bg-white" : "bg-[#0F172A] text-white"
+                )}>
+                  {portalLogoUrl ? (
+                    <img
+                      src={portalLogoUrl}
+                      alt="Official Logo Preview"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span className="font-extrabold text-2xl tracking-wider">UE</span>
+                  )}
+                </div>
+              </div>
+
+              <input
+                ref={logoInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleLogoUpload}
+                className="hidden"
+              />
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={savingLogo}
+                  onClick={() => logoInputRef.current?.click()}
+                  className="w-full min-h-[44px] rounded-xl bg-[#0F172A] hover:bg-[#1E3A8A] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {savingLogo ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
+                  <span>{portalLogoUrl ? 'নতুন লোগো পরিবর্তন করুন' : 'লোগো আপলোড করুন'}</span>
+                </button>
+
+                {portalLogoUrl && (
+                  <button
+                    type="button"
+                    disabled={savingLogo}
+                    onClick={handleResetLogo}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-white hover:bg-red-50 hover:border-red-200 text-slate-700 hover:text-red-700 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw size={14} />
+                    <span>ডিফল্ট লোগোতে ফিরুন</span>
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
