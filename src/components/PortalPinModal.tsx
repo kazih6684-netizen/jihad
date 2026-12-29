@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { KeyRound, X, Check, ShieldAlert } from 'lucide-react';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
@@ -22,6 +22,16 @@ export const PortalPinModal: React.FC<PortalPinModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // Reset form fields whenever the modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setNewPin('');
+      setConfirmPin('');
+      setError(null);
+      setSaving(false);
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const handleSave = async (e: React.FormEvent) => {
@@ -32,12 +42,12 @@ export const PortalPinModal: React.FC<PortalPinModalProps> = ({
     const cleanConfirmPin = confirmPin.trim();
 
     if (!/^\d{4}$/.test(cleanNewPin)) {
-      setError('পিন অবশ্যই ঠিক ৪টি সংখ্যা (Digits) হতে হবে (যেমন: 1234)');
+      setError('PIN must be exactly 4 digits (e.g., 1234).');
       return;
     }
 
     if (cleanNewPin !== cleanConfirmPin) {
-      setError('দুইবারের পিন মিলছে না! আবার চেক করুন');
+      setError('PIN confirmation does not match. Please try again.');
       return;
     }
 
@@ -52,55 +62,55 @@ export const PortalPinModal: React.FC<PortalPinModalProps> = ({
       onClose();
     } catch (err: any) {
       console.error('Failed to update portal pin', err);
-      setError('পিন সেভ করতে সমস্যা হয়েছে: ' + (err.message || 'Error'));
+      setError('Failed to save PIN: ' + (err.message || 'Unknown error'));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[2px]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#081b33]/55 backdrop-blur-[2px]">
       <motion.div
         initial={{ opacity: 0, scale: 0.97, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.97, y: 8 }}
         transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-        className="w-full max-w-sm bg-white rounded-2xl p-6 border border-slate-200 shadow-xl relative text-slate-900"
+        className="w-full max-w-sm bg-white rounded-2xl p-6 border border-[#d8e0eb] shadow-[0_24px_56px_-12px_rgba(8,27,51,0.22)] relative text-[#0d1f36]"
       >
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 min-w-[36px] min-h-[36px] rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
-          aria-label="বন্ধ করুন"
+          className="absolute top-4 right-4 min-w-[36px] min-h-[36px] rounded-lg border border-[#d8e0eb] bg-white hover:bg-[#f3f5f8] text-[#526277] hover:text-[#0f294a] flex items-center justify-center transition-colors cursor-pointer"
+          aria-label="Close"
         >
           <X size={16} />
         </button>
 
         <div className="flex items-center gap-3 mb-5 pr-8">
-          <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-[#0f294a] text-white flex items-center justify-center shrink-0">
             <KeyRound size={18} />
           </div>
           <div>
-            <h3 className="font-bold text-base text-slate-900 leading-tight">
-              পোর্টাল এক্সেস পিন
+            <h3 className="font-bold text-base text-[#0d1f36] leading-tight">
+              Portal Access PIN
             </h3>
-            <p className="text-xs text-slate-500 font-medium mt-0.5">
-              ভিজিটরদের প্রবেশের ৪ ডিজিটের পিন পরিবর্তন
+            <p className="text-xs text-[#526277] font-medium mt-0.5">
+              Update the 4-digit PIN required for visitor access
             </p>
           </div>
         </div>
 
-        <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-          <span className="text-xs font-semibold text-slate-600">বর্তমান সক্রিয় পিন</span>
-          <span className="font-mono tabular-nums text-sm font-bold px-2.5 py-1 rounded-md bg-slate-900 text-white tracking-widest">
+        <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-[#f6f8fb] border border-[#d8e0eb] flex items-center justify-between">
+          <span className="text-xs font-semibold text-[#526277]">Current Active PIN</span>
+          <span className="font-mono tabular-nums text-sm font-bold px-2.5 py-1 rounded-md bg-[#0f294a] text-white tracking-widest">
             {currentPin}
           </span>
         </div>
 
         <form onSubmit={handleSave} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              নতুন ৪ ডিজিট পিন
+            <label className="block text-xs font-semibold text-[#33465e] mb-1.5">
+              New 4-Digit PIN
             </label>
             <input
               type="text"
@@ -112,15 +122,15 @@ export const PortalPinModal: React.FC<PortalPinModalProps> = ({
                 setNewPin(val);
                 setError(null);
               }}
-              placeholder="যেমন: 5678"
-              className="w-full h-11 px-3 text-center tracking-widest font-mono tabular-nums text-base font-bold rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-slate-900 focus:outline-none text-slate-900 transition-colors"
+              placeholder="e.g. 5678"
+              className="w-full h-11 px-3 text-center tracking-widest font-mono tabular-nums text-base font-bold rounded-xl bg-[#f6f8fb] border border-[#d8e0eb] focus:bg-white focus:border-[#0f294a] focus:outline-none text-[#0d1f36] placeholder:text-slate-400 transition-colors"
               autoFocus
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              নতুন পিনটি পুনরায় লিখুন
+            <label className="block text-xs font-semibold text-[#33465e] mb-1.5">
+              Confirm New PIN
             </label>
             <input
               type="text"
@@ -132,8 +142,8 @@ export const PortalPinModal: React.FC<PortalPinModalProps> = ({
                 setConfirmPin(val);
                 setError(null);
               }}
-              placeholder="৪ ডিজিট পুনরায় লিখুন"
-              className="w-full h-11 px-3 text-center tracking-widest font-mono tabular-nums text-base font-bold rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-slate-900 focus:outline-none text-slate-900 transition-colors"
+              placeholder="Re-enter 4 digits"
+              className="w-full h-11 px-3 text-center tracking-widest font-mono tabular-nums text-base font-bold rounded-xl bg-[#f6f8fb] border border-[#d8e0eb] focus:bg-white focus:border-[#0f294a] focus:outline-none text-[#0d1f36] placeholder:text-slate-400 transition-colors"
             />
           </div>
 
@@ -145,7 +155,7 @@ export const PortalPinModal: React.FC<PortalPinModalProps> = ({
           )}
 
           <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
-            <span className="text-[11px] text-slate-500 font-medium mr-1">দ্রুত নির্বাচন:</span>
+            <span className="text-[11px] text-[#526277] font-medium mr-1">Quick Select:</span>
             {['1234', '2026', '9900', '7788'].map((preset) => (
               <button
                 key={preset}
@@ -155,7 +165,7 @@ export const PortalPinModal: React.FC<PortalPinModalProps> = ({
                   setConfirmPin(preset);
                   setError(null);
                 }}
-                className="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-mono tabular-nums font-semibold text-slate-700 transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded-md border border-[#d8e0eb] bg-[#f6f8fb] hover:bg-[#edf2f8] hover:border-[#b7c6da] text-xs font-mono tabular-nums font-semibold text-[#0f294a] transition-colors cursor-pointer"
               >
                 {preset}
               </button>
@@ -166,21 +176,21 @@ export const PortalPinModal: React.FC<PortalPinModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 min-h-[44px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs transition-colors cursor-pointer"
+              className="flex-1 min-h-[44px] rounded-xl border border-[#d8e0eb] bg-white hover:bg-[#f3f5f8] text-[#33465e] font-semibold text-xs transition-colors cursor-pointer"
             >
-              বাতিল
+              Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="flex-1 min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              className="flex-1 min-h-[44px] rounded-xl bg-[#0f294a] hover:bg-[#1a3d6b] text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
             >
               {saving ? (
-                <span>সংরক্ষণ হচ্ছে...</span>
+                <span>Saving...</span>
               ) : (
                 <>
                   <Check size={15} strokeWidth={2.5} />
-                  <span>সেভ করুন</span>
+                  <span>Save PIN</span>
                 </>
               )}
             </button>

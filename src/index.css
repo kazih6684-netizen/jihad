@@ -6,6 +6,21 @@
   --font-signature: "Great Vibes", cursive;
 }
 
+:root {
+  --brand-navy-deep: #081b33;
+  --brand-navy: #0f294a;
+  --brand-navy-light: #1a3d6b;
+  --brand-brass: #a67c37;
+  --brand-brass-light: #d8b97a;
+  --brand-brass-soft: #f7f2e7;
+  --surface-canvas: #f3f5f8;
+  --surface-card: #ffffff;
+  --surface-subtle: #f6f8fb;
+  --border-hairline: #d8e0eb;
+  --ink-primary: #0d1f36;
+  --ink-muted: #526277;
+}
+
 @layer base {
   html {
     -webkit-tap-highlight-color: transparent;
@@ -13,15 +28,15 @@
   }
 
   body {
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
   :focus-visible {
-    outline: 2px solid #1d4ed8;
+    outline: 2px solid var(--brand-navy);
     outline-offset: 2px;
   }
 }
